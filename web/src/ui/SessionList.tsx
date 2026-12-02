@@ -117,9 +117,21 @@ export function SessionList() {
   }, [sendOwner]);
   const paneActive = useWorkspace().listVisible !== false;
   const listReturn = useListReturn(`sessions:${device?.deviceId}`, { searching: false, query: "", botFolded: [] as string[] });
-  const [loading, setLoading] = useState(app.sessions.length === 0);
+  const initialListReady = app.hasSessionListResult ?? app.sessions.length > 0;
+  const [loading, setLoading] = useState(!initialListReady);
   const disposed = useRef(false);
-  const [refreshing, setRefreshing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [hasListResult, setHasListResult] = useState(initialListReady);
+  const [showRefreshProgress, setShowRefreshProgress] = useState(false);
+  const warmRefresh = busy && hasListResult && paneActive;
+  useEffect(() => {
+    if (!warmRefresh) {
+      setShowRefreshProgress(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowRefreshProgress(true), 250);
+    return () => clearTimeout(timer);
+  }, [warmRefresh]);
   const [error, setError] = useState<AppError | null>(null);
   useStartupPage("list", !loading, error);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -156,17 +168,17 @@ export function SessionList() {
   async function refresh() {
     if (!deviceId) return;
     setError(null);
-    if (app.sessions.length) setRefreshing(true);
     try {
       const rows = await loadSessions(client, deviceId);
       if (disposed.current) return;
       app.setSessions(rows);
+      setHasListResult(true);
       setNow(Date.now());
     } catch (e) {
       if (disposed.current) return;
       setError(toAppError(e, "device"));
     } finally {
-      if (!disposed.current) { setLoading(false); setRefreshing(false); }
+      if (!disposed.current) setLoading(false);
     }
   }
 
@@ -177,7 +189,7 @@ export function SessionList() {
 
   useEffect(() => {
     disposed.current = false;
-    const scheduler = createListRefresher(() => refreshRef.current());
+    const scheduler = createListRefresher(() => refreshRef.current(), { onBusyChange: setBusy });
     refresher.current = scheduler;
     scheduler.now();
     const onVisible = () => {
@@ -193,6 +205,14 @@ export function SessionList() {
       clearInterval(tick);
     };
   }, [deviceId]);
+
+  const previouslyVisible = useRef(paneActive);
+  useEffect(() => {
+    if (paneActive && !previouslyVisible.current && document.visibilityState === "visible") {
+      refresher.current?.now(true);
+    }
+    previouslyVisible.current = paneActive;
+  }, [paneActive]);
 
   // A lifecycle event usually means the list moved (new title, new activity): refetch, debounced —
   // the cursor can move on every inbox poll.
@@ -369,7 +389,9 @@ export function SessionList() {
             </span>
           </div>
         ) : null}
-        {refreshing ? <div class="top-progress" aria-hidden="true" /> : null}
+        {!searching && segment === "chats"
+          ? warmRefresh && showRefreshProgress && <div class="top-progress" role="progressbar" aria-label={t("正在更新会话", "Updating chats")} />
+          : busy && app.sessions.length > 0 && <div class="top-progress" aria-hidden="true" />}
       </header>
       <div class="page-scroll" ref={scrollPort}>
         <main class="content">

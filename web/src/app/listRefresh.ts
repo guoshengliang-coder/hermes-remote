@@ -8,7 +8,7 @@ export const LIST_REFRESH_DEBOUNCE_MS = 1000;
 
 export interface ListRefresher {
   /** A user or lifecycle action (open, Retry, back to the page): run now, still single-flight. */
-  now(): void;
+  now(joinInFlight?: boolean): void;
   /** A background hint (inbox cursor moved): run once things have been quiet for the debounce. */
   soon(): void;
   dispose(): void;
@@ -17,6 +17,7 @@ export interface ListRefresher {
 export interface ListRefresherOptions {
   debounceMs?: number;
   isHidden?: () => boolean;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 const documentHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
@@ -34,28 +35,31 @@ export function createListRefresher(run: () => Promise<void>, options: ListRefre
     timer = null;
   };
 
-  const trigger = () => {
+  const trigger = (joinInFlight = false, continuing = false) => {
     if (disposed) return;
     if (inFlight) {
-      again = true;
+      if (!joinInFlight) again = true;
       return;
     }
     inFlight = true;
+    if (!continuing) options.onBusyChange?.(true);
     void run()
       .catch(() => undefined)
       .finally(() => {
         inFlight = false;
         if (again && !disposed) {
           again = false;
-          trigger();
+          trigger(false, true);
+        } else if (!disposed) {
+          options.onBusyChange?.(false);
         }
       });
   };
 
   return {
-    now() {
-      clearTimer();
-      trigger();
+    now(joinInFlight = false) {
+      if (!joinInFlight || !inFlight) clearTimer();
+      trigger(joinInFlight);
     },
     soon() {
       if (disposed || isHidden()) return;

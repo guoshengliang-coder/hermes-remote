@@ -281,6 +281,31 @@ class SessionsViewModelTest {
         assertEquals("a cron change is not a session-list change", before, fetches)
     }
 
+    @Test fun warmEmptyListTracksTheWholeRefreshIncludingItsFollowUp() = runTest {
+        coEvery { sessionRepo.listAllProfiles() } returns emptyList()
+        val vm = buildVm()
+        advanceUntilIdle()
+        every { sessionRepo.hasLoadedAllProfiles() } returns true
+        val first = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val second = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { sessionRepo.listAllProfiles() } coAnswers {
+            if (first.isCompleted) second.await() else first.await()
+            emptyList()
+        }
+
+        vm.refresh()
+        testScheduler.runCurrent()
+        assertFalse(vm.state.value.loading)
+        assertTrue(vm.roleFilterScope() in vm.refreshingScopes.value)
+        vm.refresh()
+        first.complete(Unit)
+        testScheduler.runCurrent()
+        assertTrue(vm.roleFilterScope() in vm.refreshingScopes.value)
+        second.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.refreshingScopes.value.isEmpty())
+    }
+
     @Test fun failed_background_refresh_keeps_the_existing_list() = runTest {
         coEvery { sessionRepo.listAllProfiles() } returns listOf(session("s1", "cached"))
         val vm = buildVm()
@@ -674,6 +699,45 @@ class SessionsViewModelTest {
         coEvery { sessionRepo.listAllProfiles() } returns listOf(session("s1", "Hi"), session("s2", "There"))
         assertTrue(vm.recoverForForeground())
         assertEquals(setOf("s1", "s2"), vm.state.value.sessions.map { it.id }.toSet())
+    }
+
+    @Test fun foregroundRecoveryDiscardsAnOldMacResult() = runTest {
+        val macA = mockk<com.hermes.client.data.auth.AccountSession> {
+            every { accountId } returns "account"
+            every { selectedDeviceId } returns "mac-a"
+        }
+        val macB = mockk<com.hermes.client.data.auth.AccountSession> {
+            every { accountId } returns "account"
+            every { selectedDeviceId } returns "mac-b"
+        }
+        val account = MutableStateFlow<com.hermes.client.data.auth.AccountSession?>(macA)
+        val manager = mockk<com.hermes.client.data.auth.AccountSessionManager>(relaxed = true)
+        every { manager.session } returns account
+        every { manager.routingContext() } returns null
+        coEvery { sessionRepo.listAllProfiles() } returns listOf(session("mac-a-old", "Old list"))
+        val vm = buildVm(manager)
+        advanceUntilIdle()
+
+        val oldRequest = kotlinx.coroutines.CompletableDeferred<List<Session>>()
+        coEvery { sessionRepo.listAllProfiles() } coAnswers { oldRequest.await() }
+        val recovered = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        launch { recovered.complete(vm.recoverForForeground()) }
+        testScheduler.runCurrent()
+        account.value = macB
+        oldRequest.complete(listOf(session("mac-a-late", "Stale result")))
+        testScheduler.runCurrent()
+        assertFalse(recovered.await())
+        assertEquals(listOf("mac-a-old"), vm.state.value.sessions.map { it.id })
+
+        val newRequest = kotlinx.coroutines.CompletableDeferred<List<Session>>()
+        coEvery { sessionRepo.listAllProfiles() } coAnswers { newRequest.await() }
+        vm.refresh()
+        testScheduler.runCurrent()
+        assertTrue(vm.state.value.loading)
+        assertTrue(vm.state.value.sessions.isEmpty())
+        assertTrue(vm.refreshingScopes.value.isEmpty())
+        newRequest.complete(emptyList())
+        advanceUntilIdle()
     }
 
     @Test fun foregroundRecoveryRefreshesTheArchiveAndReportsFailure() = runTest {

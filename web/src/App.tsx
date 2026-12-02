@@ -103,6 +103,9 @@ async function clearCaches(): Promise<void> {
   }
 }
 
+// List rows may be empty on a successful read. Preserve that distinction across page mounts.
+const UNLOADED_SESSIONS: SessionListItem[] = [];
+
 export function App() {
   const route = useRoute();
   const [languagePreference, setLanguagePreference] = useState<LanguagePreference>(readLanguagePreference);
@@ -129,7 +132,7 @@ export function App() {
   const [devices, setDevices] = useState<AccountDevice[]>([]);
   const [device, setDevice] = useState<AccountDevice | null>(null);
   useEffect(() => { discardChatSends(account?.id, device?.deviceId); }, [account?.id, device?.deviceId]);
-  const [sessions, setSessions] = useState<SessionListItem[]>([]);
+  const [sessions, setSessions] = useState<SessionListItem[]>(UNLOADED_SESSIONS);
   const sessionListScope = useMemo(() => ({}), [account?.id, device?.deviceId]);
   const currentSessionListScope = useRef(sessionListScope);
   currentSessionListScope.current = sessionListScope;
@@ -215,7 +218,7 @@ export function App() {
         setPushRoute(target);
         setDevice(notificationDevice);
         writeStoredDevice(notificationDevice.deviceId);
-        setSessions([]);
+        setSessions(UNLOADED_SESSIONS);
         intended.current = {name:"chat",sessionId:target.sessionId};
         navigate(intended.current,{replace:true});
         setPhase({name:"ready"});
@@ -242,7 +245,7 @@ export function App() {
     cancelSessionLoads(client);
     const currentAttempt = () => request === bootRequest.current && (!window.hermesStartup || window.hermesStartup.pending || !coldStart.current);
     setPhase({ name: "boot" });
-    setSessions([]);
+    setSessions(UNLOADED_SESSIONS);
     setDevice(null);
     setDevices([]);
     try {
@@ -303,7 +306,7 @@ export function App() {
       setPickingDevice(false);
       setAccount(null);
       setDevice(null);
-      setSessions([]);
+      setSessions(UNLOADED_SESSIONS);
       setPhase({ name: "signed-out", reason: reasonFor(error) });
     });
     const remoteLogout = (event: StorageEvent) => {
@@ -341,7 +344,7 @@ export function App() {
       setAccount(null);
       setDevice(null);
       setDevices([]);
-      setSessions([]);
+      setSessions(UNLOADED_SESSIONS);
       intended.current = { name: "list" };
       setPhase({ name: "signed-out", reason: null });
     };
@@ -530,7 +533,7 @@ export function App() {
       setAccount(null);
       setDevice(null);
       setDevices([]);
-      setSessions([]);
+      setSessions(UNLOADED_SESSIONS);
       intended.current = { name: "list" };
       setPhase({ name: "signed-out", reason: null });
       signingOut.current = false;
@@ -584,7 +587,7 @@ export function App() {
     setPushRoute(null);
     writeStoredDevice(chosen.deviceId);
     setDevice(chosen);
-    setSessions([]);
+    setSessions(UNLOADED_SESSIONS);
     setProjectFilter(null);
     if (device && (route.name === "chat" || route.name === "new")) navigate({name:"list"});
     setPhase({ name: "ready" });
@@ -663,6 +666,7 @@ export function App() {
     reportLiveQuestion,
     markSeen,
     sessions,
+    hasSessionListResult: sessions !== UNLOADED_SESSIONS,
     setSessions: (rows) => {
       if (currentSessionListScope.current === sessionListScope) setSessions(rows);
     },

@@ -52,6 +52,26 @@ describe("createListRefresher", () => {
     r.dispose();
   });
 
+  it("joins a visible-pane refresh and keeps one busy interval across a queued follow-up", async () => {
+    const { run, release } = deferredRun();
+    const onBusyChange = vi.fn();
+    const r = createListRefresher(run, { onBusyChange });
+    r.now();
+    r.now(true);
+    await release();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(onBusyChange.mock.calls).toEqual([[true], [false]]);
+
+    onBusyChange.mockClear();
+    r.now();
+    r.now();
+    await release();
+    expect(onBusyChange.mock.calls).toEqual([[true]]);
+    await release();
+    expect(onBusyChange.mock.calls).toEqual([[true], [false]]);
+    r.dispose();
+  });
+
   it("a failed request does not wedge the refresher", async () => {
     const run = vi.fn(() => Promise.reject(new Error("offline")));
     const r = createListRefresher(run, { isHidden: () => false });

@@ -51,6 +51,8 @@ export interface AppContextValue {
   markSeen: (storedSessionId: string, profile?: string | null) => void;
   /** Last loaded list rows, for titles in the chat top bar. */
   sessions: SessionListItem[];
+  /** A completed read can provide an empty list. */
+  hasSessionListResult?: boolean;
   setSessions: (rows: SessionListItem[]) => void;
   /** This browser's pins for the chosen Mac (app/pins.ts). */
   isPinned: (session: SessionListItem) => boolean;

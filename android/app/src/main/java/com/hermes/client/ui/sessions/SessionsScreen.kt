@@ -68,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -145,6 +146,17 @@ fun SessionsScreen(
     var moveTarget by remember { mutableStateOf<Session?>(null) }
     val context = LocalContext.current
     val language = LocalAppLanguage.current
+    val refreshingScopes by vm.refreshingScopes.collectAsStateWithLifecycle()
+    val refreshScope = vm.roleFilterScope()
+    val refreshing = refreshScope in refreshingScopes && viewMode == ViewMode.SESSIONS
+    var showRefreshProgress by remember(refreshScope, refreshing) { mutableStateOf(false) }
+    LaunchedEffect(refreshing, refreshScope) {
+        if (refreshing) {
+            kotlinx.coroutines.delay(com.hermes.client.ui.theme.Motion.RevealDelay.toLong())
+            showRefreshProgress = true
+        }
+    }
+    val refreshLabel = localized(language, "正在更新会话", "Updating chats")
     // The Chats list always creates in the gateway's launch directory — the default project.
     // Creating INTO a project is the Projects page's job (docs/DESIGN.md §5.3).
     val creator = rememberSessionCreator(vm, activeProfile, onOpen)
@@ -263,30 +275,39 @@ fun SessionsScreen(
 
     Scaffold(
         topBar = {
-            Column {
-                ChatsTopBar(
-                    activeProfile = activeProfile,
-                    visibleProfiles = names,
-                    currentFilter = filter,
-                    onFilter = { filter = it },
-                    onOpenCard = onOpenCard,
-                    onOpenSearch = onOpenSearch,
-                    onOpenProjects = onOpenProjects,
-                    onOpenArchived = onOpenArchived,
-                )
-                // Zero or two segments: without a messaging channel there is nothing to switch
-                // between, so the row is absent entirely (docs/DESIGN.md §5.16).
-                val modes = remember(showBots) { chatsSegmentModes(showBots) }
-                if (modes.isNotEmpty()) {
-                    ChatsSegmentedRow(
-                        tabs = modes.map {
-                            it to when (it) {
-                                ViewMode.SESSIONS -> localized(language, "会话", "Chats")
-                                ViewMode.BOTS -> localized(language, "机器人", "Bots")
-                            }
+            Box {
+                Column {
+                    ChatsTopBar(
+                        activeProfile = activeProfile,
+                        visibleProfiles = names,
+                        currentFilter = filter,
+                        onFilter = { filter = it },
+                        onOpenCard = onOpenCard,
+                        onOpenSearch = onOpenSearch,
+                        onOpenProjects = onOpenProjects,
+                        onOpenArchived = onOpenArchived,
+                    )
+                    // Zero or two segments: without a messaging channel there is nothing to switch
+                    // between, so the row is absent entirely (docs/DESIGN.md §5.16).
+                    val modes = remember(showBots) { chatsSegmentModes(showBots) }
+                    if (modes.isNotEmpty()) {
+                        ChatsSegmentedRow(
+                            tabs = modes.map {
+                                it to when (it) {
+                                    ViewMode.SESSIONS -> localized(language, "会话", "Chats")
+                                    ViewMode.BOTS -> localized(language, "机器人", "Bots")
+                                }
+                            },
+                            selected = viewMode,
+                            onSelect = { vm.setViewMode(it) },
+                        )
+                    }
+                }
+                if (showRefreshProgress) {
+                    com.hermes.client.ui.components.TopProgressLine(
+                        modifier = Modifier.align(Alignment.BottomCenter).semantics {
+                            contentDescription = refreshLabel
                         },
-                        selected = viewMode,
-                        onSelect = { vm.setViewMode(it) },
                     )
                 }
             }

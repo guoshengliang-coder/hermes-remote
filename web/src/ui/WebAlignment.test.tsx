@@ -1,6 +1,6 @@
 import { render } from "preact";
 import { act } from "preact/test-utils";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { initialInbox } from "../app/inbox";
 import { AppContext, type AppContextValue } from "../app/store";
 import { AccountDrawer } from "./AccountDrawer";
@@ -159,6 +159,70 @@ it("puts the Hermes GO account card above the remote node and opens the account 
   act(() => card.click());
   expect(location.pathname).toBe("/app/account");
   act(() => window.history.replaceState(null, "", "/"));
+});
+
+it("indicates a slow refresh of a loaded empty list without changing its title", async () => {
+  vi.useFakeTimers();
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const pending: Array<(value: { sessions: [] }) => void> = [];
+  const deviceApi = vi.fn(() => new Promise<{ sessions: [] }>(resolve => pending.push(resolve)));
+  const value = {
+    ...context,
+    device: { deviceId: "preview", connector: { online: true } },
+    client: { deviceApi: (_id: string, _method: string, path: string) =>
+      path.startsWith("profiles/sessions?") ? deviceApi() : Promise.resolve({}) },
+    setListSearchSeed: () => {},
+    listSearchSeed: null,
+    sessions: [],
+    needsYou: new Set(),
+    inbox: initialInbox,
+    isPinned: () => false,
+    collapsed: new Set(),
+    listSegment: "chats",
+    setSessions: () => {},
+  } as unknown as AppContextValue;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const progress = () => host.querySelector('[role="progressbar"][aria-label="正在更新会话"]');
+  const settle = async () => {
+    pending.shift()!({ sessions: [] });
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  try {
+    await act(async () => render(<AppContext.Provider value={value}><SessionList /></AppContext.Provider>, host));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(progress()).toBeNull();
+    await act(settle);
+
+    const reveal = () => document.dispatchEvent(new Event("visibilitychange"));
+    await act(async () => { reveal(); });
+    expect(deviceApi).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(249); });
+    expect(progress()).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(progress()).not.toBeNull();
+    expect(host.querySelector("h1")?.textContent).toBe("会话");
+    await act(settle);
+    expect(progress()).toBeNull();
+
+    await act(async () => { reveal(); await settle(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(progress()).toBeNull();
+    expect(deviceApi).toHaveBeenCalledTimes(3);
+
+    act(() => render(null, host));
+    const cached = { ...value, hasSessionListResult: true };
+    await act(async () => render(<AppContext.Provider value={cached}><SessionList /></AppContext.Provider>, host));
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(progress()).not.toBeNull();
+    await act(settle);
+    expect(progress()).toBeNull();
+  } finally {
+    act(() => render(null, host));
+    host.remove();
+    visibility.mockRestore();
+    vi.useRealTimers();
+  }
 });
 
 it("opens the drawer from a menu glyph and overflows with vertical dots in the list top bar", () => {
