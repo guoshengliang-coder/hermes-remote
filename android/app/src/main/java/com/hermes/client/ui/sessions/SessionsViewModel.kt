@@ -560,6 +560,34 @@ class SessionsViewModel @Inject constructor(
     /** The repo root containing [path], for the picker's "this is a git repo" hint. */
     suspend fun gitRootOf(path: String): String? = runCatching { sessions.gitRootOf(path) }.getOrNull()
 
+    // Coalesce refresh storms without cancelling an already-running HTTP request. Cancellation used
+    // to make a title/completion event race the ON_RESUME refresh, occasionally leaving neither
+    // result committed. If another request arrives while loading, one final pass runs afterward.
+    private var refreshJob: Job? = null
+    private var refreshVersion = 0L
+    private var eventRefreshJob: Job? = null
+
+    private var displayedScope = roleFilterScope()
+    private val _refreshingScopes = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val refreshingScopes = _refreshingScopes.asStateFlow()
+
+    private suspend fun trackListRefresh(block: suspend () -> Unit) {
+        val scope = roleFilterScope()
+        if (displayedSessions(scope).isEmpty() && !sessions.hasLoadedAllProfiles()) {
+            block()
+            return
+        }
+        val active = _refreshingScopes.value
+        _refreshingScopes.value = active + (scope to ((active[scope] ?: 0) + 1))
+        try {
+            block()
+        } finally {
+            val current = _refreshingScopes.value
+            val remaining = current.getValue(scope) - 1
+            _refreshingScopes.value = if (remaining == 0) current - scope else current + (scope to remaining)
+        }
+    }
+
     init {
         restoreSelectedRoute()
         viewModelScope.launch { profileManager.refresh() }
@@ -602,13 +630,6 @@ class SessionsViewModel @Inject constructor(
         }
     }
 
-    // Coalesce refresh storms without cancelling an already-running HTTP request. Cancellation used
-    // to make a title/completion event race the ON_RESUME refresh, occasionally leaving neither
-    // result committed. If another request arrives while loading, one final pass runs afterward.
-    private var refreshJob: Job? = null
-    private var refreshVersion = 0L
-    private var eventRefreshJob: Job? = null
-
     fun refresh() {
         // A row saying 思考中 is the store's belief, not the server's; a user-driven refresh asks.
         runtimeStore.probeActiveRuntimes(reason = "list-refresh", staleOnly = false)
@@ -616,9 +637,14 @@ class SessionsViewModel @Inject constructor(
         if (refreshJob?.isActive == true) return
         refreshJob = viewModelScope.launch {
             do {
-                val handlingVersion = refreshVersion
-                refreshOnce()
-            } while (handlingVersion != refreshVersion)
+                val scope = roleFilterScope()
+                trackListRefresh {
+                    do {
+                        val handlingVersion = refreshVersion
+                        refreshOnce()
+                    } while (handlingVersion != refreshVersion && roleFilterScope() == scope)
+                }
+            } while (roleFilterScope() != scope)
         }
     }
 
@@ -654,16 +680,23 @@ class SessionsViewModel @Inject constructor(
         refreshCronAlerts()
     }
 
+    private fun displayedSessions(scope: String): List<Session> =
+        if (displayedScope == scope) _state.value.sessions else sessions.cachedAllProfiles()
+
     private suspend fun refreshOnce() {
-        // Keep an already-rendered list completely steady during background reconciliation. The
-        // blocking skeleton is only for the first load; terminal/reconnect refreshes stay invisible.
+        val scope = roleFilterScope()
+        val rows = displayedSessions(scope)
+        displayedScope = scope
+        // The blocking skeleton is only for the first load in this scope.
         _state.value = _state.value.copy(
-            loading = _state.value.sessions.isEmpty() && !sessions.hasLoadedAllProfiles(),
+            sessions = rows,
+            loading = rows.isEmpty() && !sessions.hasLoadedAllProfiles(),
             error = null,
             unauthorized = false,
         )
         try {
             val list = sessions.listAllProfiles()
+            if (roleFilterScope() != scope) return
             _state.value = _state.value.copy(
                 sessions = list,
                 loading = false,
@@ -674,6 +707,7 @@ class SessionsViewModel @Inject constructor(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: HermesApiException) {
+            if (roleFilterScope() != scope) return
             if (e.code == 401) {
                 _state.value = SessionsUiState(unauthorized = true)
             } else {
@@ -683,6 +717,7 @@ class SessionsViewModel @Inject constructor(
                 )
             }
         } catch (e: Exception) {
+            if (roleFilterScope() != scope) return
             _state.value = _state.value.copy(
                 loading = false,
                 error = AppError(AppErrorCode.RPC_FAILED, retryable = true, technicalCause = e.message, stage = "sessions_load"),
@@ -725,8 +760,9 @@ class SessionsViewModel @Inject constructor(
     /** Refreshes the Chats list while the warm-start gate is up. Both segments read it. */
     suspend fun recoverForForeground(): Boolean {
         restoreSelectedRoute()
-        refreshOnce()
-        return !_state.value.unauthorized && _state.value.error == null
+        val scope = roleFilterScope()
+        trackListRefresh { refreshOnce() }
+        return roleFilterScope() == scope && !_state.value.unauthorized && _state.value.error == null
     }
 
     /** Warm-start recovery for the Projects page. */

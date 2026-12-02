@@ -3168,6 +3168,7 @@ html[data-theme="dark"] .group-header {
 
 .top-progress {
   position: absolute;
+  pointer-events: none;
   left: 0;
   right: 0;
   bottom: 0;
@@ -3183,6 +3184,14 @@ html[data-theme="dark"] .group-header {
   width: 35%;
   background: var(--primary);
   animation: top-progress 1.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .top-progress::after {
+    animation: none;
+    transform: translateX(93%);
+    opacity: 0.6;
+  }
 }
 
 @keyframes top-progress {
