@@ -1,0 +1,6 @@
+{
+  "channel": "internal",
+  "releaseNotes": [
+    "会话列表自动刷新时显示顶部进度细线，保留当前列表和操作。"
+  ]
+}
