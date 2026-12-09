@@ -11,7 +11,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [37], application = Application::class)
+// These tests invoke the callbacks directly. System timeout delivery is a device smoke test.
+@Config(sdk = [34], application = Application::class)
 class GatewayConnectionServiceTest {
     @Test
     fun untypedTimeoutDemotesAndStopsService() {
