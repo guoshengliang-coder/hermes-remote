@@ -70,10 +70,13 @@ class HermesRestApi(
         .addInterceptor { chain ->
             interceptRest(chain)
         }
+        .addInterceptor(AccountAccessInterceptor({ accountSessionManager }, json))
         .build()
 
     private fun interceptRest(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
         val request = chain.request()
+        val bearer = request.header("Authorization")?.removePrefix("Bearer ")
+        val requestLogin = request.tag(AccountRequestLogin::class.java)?.value ?: bearer?.let { accountSessionManager?.requestLogin(it) }
         val response = chain.proceed(request)
         val context = request.tag(RestRequestContext::class.java)
         val accountRequest = request.header("Authorization")?.startsWith("Bearer ") == true
@@ -83,7 +86,9 @@ class HermesRestApi(
                     response.peekBody(16L * 1_024L).string(),
                 ).error.code
             }.getOrNull()
-            accountSessionManager?.handleRestRejection(response.code, stableCode, context.deviceId)
+            if (stableCode == "HR-BIND-011" && requestLogin != null) {
+                accountSessionManager?.handleDeviceRejection(requestLogin, context.deviceId)
+            }
         }
         if (response.isSuccessful && context?.connectorRouted == true && context.originalPath != "/api/status") {
             routedRestRecoverySignal.reportSuccess()
@@ -151,6 +156,7 @@ class HermesRestApi(
             if (base != null && bearer != null) return Request.Builder()
                 .url("${base.trimEnd('/')}$path").header("Authorization", "Bearer $bearer")
                 .tag(RestRequestContext::class.java, RestRequestContext(null, path, false))
+                .tag(AccountRequestLogin::class.java, control?.login?.let(::AccountRequestLogin))
         } else {
             accountConnection(deviceIdOverride)?.let { account ->
                 if (sendOwner != null && (!sendOwner.isCurrent() || account.accountId != sendOwner.route.accountId ||
@@ -164,6 +170,7 @@ class HermesRestApi(
                 return Request.Builder().url("${account.baseUrl.trimEnd('/')}$routedPath")
                     .header("Authorization", "Bearer ${account.bearer}")
                     .tag(RestRequestContext::class.java, RestRequestContext(account.deviceId, path, path.startsWith("/api/")))
+                    .tag(AccountRequestLogin::class.java, account.login?.let(::AccountRequestLogin))
             }
         }
         if (accountSessionManager?.transportMode() == AccountTransportMode.DEVICE_SELECTION_REQUIRED) {
@@ -275,6 +282,9 @@ class HermesRestApi(
 
     /** Public /api/status — gateway version + running state. */
     suspend fun gatewayStatus(): GatewayStatusDto = get("/api/status")
+
+    internal fun hasRecoverableAccountAccess(): Boolean =
+        accountSessionManager?.transportMode() == AccountTransportMode.ACCOUNT
 
     /**
      * The Connector's upstream-contract report (docs/HERMES_CONTRACT.md §2). Served by the

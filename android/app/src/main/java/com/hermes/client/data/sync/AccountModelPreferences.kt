@@ -281,7 +281,6 @@ class AccountModelPreferences(
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (e: Exception) {
                 val error=errorFor(e)
-                if(e is AccountApiException)sessions.handleRestRejection(e.statusCode,e.errorCode,null)
                 publish(expected,error);nextAttempt=System.currentTimeMillis()+minOf(60_000L,5000L*(1L shl minOf(failures++,4)))
             }
         }

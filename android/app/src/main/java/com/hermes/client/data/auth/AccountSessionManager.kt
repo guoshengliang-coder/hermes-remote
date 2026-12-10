@@ -20,11 +20,13 @@ data class AccountConnection(
     val deviceId: String,
     val deviceRouteMode: AccountDeviceRouteMode,
     val accountId: String? = null,
+    val login: String? = null,
 )
 
 data class AccountControlConnection(
     val baseUrl: String,
     val bearer: String,
+    val login: String? = null,
 )
 
 data class AccountRoutingContext(
@@ -111,6 +113,8 @@ class AccountSessionManager(
     ) {
         synchronized(profileOwnerLock) {
             profileOwnerEpoch.incrementAndGet()
+            rejectedAccessToken = null
+            previousAccessToken = null
             clearVoiceRecordings()
             profileAvatars?.clear()
             runCatching { modelCache?.clear() }
@@ -142,8 +146,10 @@ class AccountSessionManager(
     fun selectDevice(
         device: AccountDeviceDto,
         routeMode: AccountDeviceRouteMode = AccountDeviceRouteMode.EXPLICIT_DEVICE,
-    ) {
-        val current = _session.value ?: return
+        expectedLogin: String? = null,
+    ): Boolean = synchronized(profileOwnerLock) {
+        val current = _session.value ?: return@synchronized false
+        if (expectedLogin != null && current.modelSyncGeneration != expectedLogin) return@synchronized false
         val updated = current.copy(
             selectedDeviceId = device.deviceId,
             selectedDeviceName = device.desktopDisplayName,
@@ -154,12 +160,16 @@ class AccountSessionManager(
         store.setExplicitLegacyConnectionSelected(false)
         _session.value = updated
         transportDeviceId = device.deviceId
+        true
     }
 
-    fun clearDeviceSelection() {
-        val current = _session.value ?: return
-        update(current.copy(selectedDeviceId = null, selectedDeviceName = null))
-        transportDeviceId = null
+    fun clearDeviceSelection(expectedLogin: String? = null) {
+        synchronized(profileOwnerLock) {
+            val current = _session.value ?: return
+            if (expectedLogin != null && current.modelSyncGeneration != expectedLogin) return
+            update(current.copy(selectedDeviceId = null, selectedDeviceName = null))
+            transportDeviceId = null
+        }
     }
 
     /** Route foreground transport to an existing conversation without changing the user's default Mac. */
@@ -241,8 +251,6 @@ class AccountSessionManager(
                     accountProfileRevision = snapshot.revision, accountAvatarRevision = profile.avatarRevision, accountAvatarFile = file))
             }
         } catch (cancelled: CancellationException) { throw cancelled
-        } catch (error: AccountApiException) {
-            synchronized(profileOwnerLock) { if (stillOwner()) handleRestRejection(error.statusCode, error.errorCode, null) }
         } catch (_: Exception) { /* The next foreground poll retries; never delete a valid offline cache. */ }
     }
 
@@ -250,33 +258,91 @@ class AccountSessionManager(
         it.matches(Regex("0|[1-9][0-9]{0,19}"))
     }?.toBigIntegerOrNull()?.takeIf { it <= java.math.BigInteger("18446744073709551615") }
 
+    private var rejectedAccessToken: String? = null
+    private var previousAccessToken: String? = null
+    private var refreshFailureVersion = 0L
+    private var lastRefreshFailure: Exception? = null
+
+    /** Scope a response to the login that supplied its bearer. */
+    fun requestLogin(bearer: String): String? = synchronized(profileOwnerLock) {
+        _session.value?.takeIf { it.accessToken == bearer || previousAccessToken == bearer }?.modelSyncGeneration
+    }
+
+    fun isRequestLoginCurrent(login: String): Boolean =
+        _session.value?.modelSyncGeneration == login
+
+    suspend fun recoverAccessToken(login: String, bearer: String, code: String?): String? {
+        synchronized(profileOwnerLock) {
+            val current = _session.value ?: return null
+            if (current.modelSyncGeneration != login) return null
+            if (current.accessToken != bearer) return current.accessToken
+            if (code in TERMINAL_ACCESS_CODES) {
+                invalidateAccountSession(code)
+                return null
+            }
+            rejectedAccessToken = bearer
+        }
+        return accessToken(login)
+    }
+
     suspend fun accessToken(): String? {
-        val current = _session.value ?: return null
-        if (!needsRefresh(current)) return current.accessToken
+        return accessToken(_session.value?.modelSyncGeneration ?: return null)
+    }
+
+    suspend fun accessToken(login: String): String? {
+        val failureVersionAtEntry = synchronized(profileOwnerLock) {
+            val current = _session.value ?: return null
+            if (current.modelSyncGeneration != login) return null
+            if (current.pendingRefreshIdempotencyKey == null && !needsRefresh(current) && rejectedAccessToken != current.accessToken) return current.accessToken
+            refreshFailureVersion
+        }
         return refreshMutex.withLock {
-            val latest = _session.value ?: return@withLock null
-            if (!needsRefresh(latest)) return@withLock latest.accessToken
-            val key = latest.pendingRefreshIdempotencyKey ?: UUID.randomUUID().toString()
-            if (latest.pendingRefreshIdempotencyKey == null) update(latest.copy(pendingRefreshIdempotencyKey = key))
+            val latest = synchronized(profileOwnerLock) {
+                val current = _session.value ?: return@withLock null
+                if (current.modelSyncGeneration != login) return@withLock null
+                if (current.pendingRefreshIdempotencyKey == null && !needsRefresh(current) && rejectedAccessToken != current.accessToken) return@withLock current.accessToken
+                // Requests already waiting on the failed rotation share its result. A later
+                // request may retry independently using the same persisted key.
+                if (refreshFailureVersion != failureVersionAtEntry) {
+                    lastRefreshFailure?.let { throw it }
+                }
+                if (current.pendingRefreshIdempotencyKey != null) current else
+                    current.copy(pendingRefreshIdempotencyKey = UUID.randomUUID().toString()).also(::update)
+            }
             try {
                 val tokens = api.refresh(
                     latest.baseUrl,
                     latest.refreshToken,
                     store.clientInstallationId(),
-                    key,
+                    checkNotNull(latest.pendingRefreshIdempotencyKey),
                 )
-                val refreshed = latest.copy(
-                    accessToken = tokens.accessToken,
-                    accessExpiresAt = tokens.accessExpiresAt,
-                    refreshToken = tokens.refreshToken,
-                    refreshExpiresAt = tokens.refreshExpiresAt,
-                    pendingRefreshIdempotencyKey = null,
-                )
-                update(refreshed)
-                refreshed.accessToken
-            } catch (error: AccountApiException) {
-                if (error.statusCode == 401 || error.errorCode in INVALID_SESSION_CODES) {
-                    invalidateAccountSession(error.errorCode)
+                synchronized(profileOwnerLock) {
+                    val current = _session.value?.takeIf { it.modelSyncGeneration == login } ?: return@withLock null
+                    update(current.copy(
+                        accessToken = tokens.accessToken,
+                        accessExpiresAt = tokens.accessExpiresAt,
+                        refreshToken = tokens.refreshToken,
+                        refreshExpiresAt = tokens.refreshExpiresAt,
+                        pendingRefreshIdempotencyKey = null,
+                    ))
+                    rejectedAccessToken = null
+                    previousAccessToken = latest.accessToken
+                    tokens.accessToken
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                synchronized(profileOwnerLock) {
+                    if (!isRequestLoginCurrent(login)) return@withLock null
+                    if (error is AccountApiException &&
+                        (error.statusCode == 401 || error.errorCode in INVALID_SESSION_CODES ||
+                            (error.statusCode == 409 && error.errorCode == "HR-ACCOUNT-005"))
+                    ) {
+                        invalidateAccountSession(error.errorCode)
+                    } else {
+                        refreshFailureVersion++
+                        lastRefreshFailure = error
+                    }
                 }
                 throw error
             }
@@ -287,12 +353,12 @@ class AccountSessionManager(
         if (transportMode() != AccountTransportMode.ACCOUNT) return null
         val before = _session.value ?: return null
         val selected = deviceIdOverride?.takeIf { it.isNotBlank() } ?: before.selectedDeviceId ?: return null
-        val bearer = accessToken() ?: return null
+        val bearer = accessToken(before.modelSyncGeneration) ?: return null
         val current = _session.value ?: return null
         if (current.accountId != before.accountId || current.installationId != before.installationId ||
-            current.baseUrl != before.baseUrl || transportMode() != AccountTransportMode.ACCOUNT
+            current.baseUrl != before.baseUrl || current.modelSyncGeneration != before.modelSyncGeneration || transportMode() != AccountTransportMode.ACCOUNT
         ) return null
-        return AccountConnection(current.baseUrl, bearer, selected, current.deviceRouteMode, current.accountId)
+        return AccountConnection(current.baseUrl, bearer, selected, current.deviceRouteMode, current.accountId, current.modelSyncGeneration)
     }
 
     /** Account-owned endpoints such as the phone lifecycle inbox do not belong to one Mac. */
@@ -302,8 +368,8 @@ class AccountSessionManager(
             return null
         }
         val current = _session.value ?: return null
-        val bearer = accessToken() ?: return null
-        return AccountControlConnection(current.baseUrl, bearer)
+        val bearer = accessToken(current.modelSyncGeneration) ?: return null
+        return AccountControlConnection(current.baseUrl, bearer, current.modelSyncGeneration)
     }
 
     /** Stable, non-secret scope used to isolate the local inbox cursor between phone sessions. */
@@ -333,6 +399,8 @@ class AccountSessionManager(
     fun completeAccountDeletion() {
         synchronized(profileOwnerLock) {
             profileOwnerEpoch.incrementAndGet()
+            rejectedAccessToken = null
+            previousAccessToken = null
             clearVoiceRecordings()
             profileAvatars?.clear()
             runCatching { modelCache?.clear() }
@@ -340,6 +408,12 @@ class AccountSessionManager(
             store.clearPendingEmailChallenge()
             _session.value = null
             transportDeviceId = null
+        }
+    }
+
+    fun handleDeviceRejection(login: String, deviceId: String?) {
+        synchronized(profileOwnerLock) {
+            if (isRequestLoginCurrent(login) && deviceId != null) handleTransportHandshakeRejection(404, deviceId)
         }
     }
 
@@ -359,11 +433,21 @@ class AccountSessionManager(
     }
 
     /** Applies the same recovery to account REST responses without treating ordinary 404s as revocation. */
-    fun handleRestRejection(statusCode: Int, errorCode: String?, rejectedDeviceId: String?) {
-        when {
-            statusCode == 401 || errorCode in INVALID_SESSION_CODES -> invalidateAccountSession(errorCode)
-            errorCode == "HR-BIND-011" && !rejectedDeviceId.isNullOrBlank() ->
-                handleTransportHandshakeRejection(404, rejectedDeviceId)
+    fun handleRestRejection(
+        statusCode: Int,
+        errorCode: String?,
+        rejectedDeviceId: String?,
+        login: String? = null,
+        bearer: String? = null,
+    ) {
+        synchronized(profileOwnerLock) {
+            if (login != null && !isRequestLoginCurrent(login)) return
+            when {
+                statusCode in 400..499 && errorCode in TERMINAL_ACCESS_CODES &&
+                    (bearer == null || _session.value?.accessToken == bearer) -> invalidateAccountSession(errorCode)
+                errorCode == "HR-BIND-011" && !rejectedDeviceId.isNullOrBlank() ->
+                    handleTransportHandshakeRejection(404, rejectedDeviceId)
+            }
         }
     }
 
@@ -374,9 +458,12 @@ class AccountSessionManager(
     }
 
     suspend fun signOut() {
-        val current = _session.value ?: return
+        val (current, signOutEpoch) = synchronized(profileOwnerLock) {
+            val active = _session.value ?: return
+            active to profileOwnerEpoch.get()
+        }
         try {
-            val bearer = accessToken() ?: current.accessToken
+            val bearer = accessToken(current.modelSyncGeneration) ?: return
             try {
                 withTimeoutOrNull(BEFORE_SIGN_OUT_TIMEOUT_MS) {
                     beforeSignOut(AccountControlConnection(current.baseUrl, bearer))
@@ -388,7 +475,13 @@ class AccountSessionManager(
             }
             api.signOut(current.baseUrl, bearer)
         } finally {
-            clearLocal(requireReauthentication = false)
+            synchronized(profileOwnerLock) {
+                val sameLoginWasInvalidated = _session.value == null &&
+                    profileOwnerEpoch.get() == signOutEpoch + 1 && store.accountReauthenticationRequired()
+                if (isRequestLoginCurrent(current.modelSyncGeneration) || sameLoginWasInvalidated) {
+                    clearLocal(requireReauthentication = false)
+                }
+            }
         }
     }
 
@@ -399,9 +492,11 @@ class AccountSessionManager(
     fun clearLocal(requireReauthentication: Boolean = true, reason: String? = null) {
         synchronized(profileOwnerLock) {
             profileOwnerEpoch.incrementAndGet()
+            rejectedAccessToken = null
             clearVoiceRecordings()
             profileAvatars?.clear()
             runCatching { modelCache?.clear() }
+            previousAccessToken = null
             store.clearAccountSession(
                 requireReauthentication,
                 reason.takeIf { requireReauthentication }?.let(::normalizeReauthenticationReason),
@@ -436,6 +531,7 @@ class AccountSessionManager(
     private companion object {
         const val REFRESH_SKEW_SECONDS = 60L
         const val BEFORE_SIGN_OUT_TIMEOUT_MS = 5_000L
+        val TERMINAL_ACCESS_CODES = setOf("HR-AUTH-004", "HR-AUTH-005")
         val INVALID_SESSION_CODES = setOf("HR-AUTH-003", "HR-AUTH-004", "HR-AUTH-005")
     }
 }
