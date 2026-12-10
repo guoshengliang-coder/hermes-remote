@@ -17,7 +17,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-/** Fifteen-minute OS-managed fallback used only when no phone-started run is active. */
+/** Fifteen-minute OS-managed fallback when live background monitoring is unavailable or idle. */
 @AndroidEntryPoint
 class LifecycleEventJobService : JobService() {
     @Inject lateinit var events: LifecycleEventRepository

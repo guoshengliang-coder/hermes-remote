@@ -1233,3 +1233,20 @@ Gateway 发送结果与 Android 回包诊断的连接 ID、RPC ID 是否一致�
 在电脑端新增和改名会话，再返回已有结果的 Android 会话列表。慢请求在列表顶边出现细线，
 原标题和滚动位置保留。验证暖空列表、快速刷新、补读、失败后清除、切换 Mac、浅暗主题、
 关闭动画及 TalkBack 的进度语义。真实设备和电脑端联动需实机验证。
+
+## HG-277 — background connection service timeout
+
+On an Android 15+ test device, preferably the original HONOR on Android 17, shorten
+the dataSync quota using the Android Developers foreground service timeout test
+procedure. Start a tracked run, put the app in the background, and confirm the
+connection service's persistent notification disappears on timeout. Check Logcat
+for `ForegroundServiceDidNotStopInTimeException`. Existing session notifications
+must remain. Verify periodic inbox sync can run afterward. Android schedules the job
+on a 15-minute cadence and may defer it. Reopen the app and
+confirm live state resumes. Try a quick background/foreground switch and the Quick
+Settings notification tile. With the original quota restored, also verify the app
+falls back after five hours of continuous background service and does not restart
+it until the app returns to the foreground.
+
+On Android 14 and during a normal short background run on Android 15+, confirm
+live monitoring, completion notifications and return to chat still work.
