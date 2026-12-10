@@ -1,6 +1,7 @@
 package com.hermes.client.data.network
 
 import app.cash.turbine.test
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -450,6 +451,42 @@ class HermesGatewayClientTest {
             accountOkHttp.dispatcher.executorService.shutdown()
             accountOkHttp.dispatcher.executorService.awaitTermination(5, TimeUnit.SECONDS)
             accountOkHttp.connectionPool.evictAll()
+        }
+    }
+
+    @Test fun accountHandshakeRetriesOnlyOnceWithRecoveredBearer() = runTest {
+        val server = serverRule.server
+        repeat(2) { server.enqueue(MockResponse.Builder().code(401).build()) }
+        val base = server.url("/v2/devices/mac-1/ws").toString().replace("http", "ws")
+        val transport = OkHttpClient()
+        val recovered = java.util.concurrent.atomic.AtomicBoolean()
+        val client = HermesGatewayClient(
+            okHttp = transport,
+            json = json,
+            scope = testScope,
+            accountOkHttp = transport,
+            recoverAccountHandshake = { status, endpoint ->
+                assertEquals(401, status)
+                assertEquals("hga_old", endpoint.bearerToken)
+                assertTrue(recovered.compareAndSet(false, true))
+                true
+            },
+        ) {
+            GatewayWebSocketEndpoint(base, if (recovered.get()) "hga_new" else "hga_old", "mac-1")
+        }
+        try {
+            client.connect()
+            withContext(Dispatchers.Default) {
+                assertEquals("Bearer hga_old", server.takeRequest(5, TimeUnit.SECONDS)?.headers?.get("Authorization"))
+                assertEquals("Bearer hga_new", server.takeRequest(5, TimeUnit.SECONDS)?.headers?.get("Authorization"))
+                withTimeout(5_000) {
+                    client.connectionState.first { it == ConnectionState.Disconnected }
+                }
+                kotlinx.coroutines.delay(100)
+            }
+            assertEquals(2, server.requestCount)
+        } finally {
+            tearDownClient(client, transport)
         }
     }
 

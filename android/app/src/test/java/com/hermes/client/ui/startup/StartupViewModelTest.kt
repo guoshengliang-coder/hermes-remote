@@ -167,7 +167,7 @@ class StartupViewModelTest {
 
         val repair = vm.state.value as StartupUiState.RepairRequired
         assertEquals(StartupFailure.ACCOUNT_DEVICE_UNAVAILABLE, repair.failure)
-        verify(exactly = 1) { accountSessions.clearDeviceSelection() }
+        verify(exactly = 0) { accountSessions.clearDeviceSelection() }
         verify(exactly = 0) { chat.connect(any()) }
     }
 
@@ -638,7 +638,10 @@ class StartupViewModelTest {
     }
 
     @Test fun rejectedTokenRoutesToConfigurationRepair() = runTest {
-        coEvery { rest.gatewayStatus() } throws com.hermes.client.data.network.HermesApiException(401, "unauthorized")
+        coEvery { rest.gatewayStatus() } answers {
+            every { activeAccount.requiresAccountReauthentication() } returns true
+            throw com.hermes.client.data.network.HermesApiException(401, "unauthorized")
+        }
         val vm = vm()
 
         vm.onActivityCreated(processColdStart = true)
@@ -653,7 +656,10 @@ class StartupViewModelTest {
     }
 
     @Test fun savedRepairRerunsStartupAndReturnsToOriginalRouteOnlyAfterReady() = runTest {
-        coEvery { rest.gatewayStatus() } throws com.hermes.client.data.network.HermesApiException(401, "unauthorized") andThen readyStatus
+        coEvery { rest.gatewayStatus() } answers {
+            every { activeAccount.requiresAccountReauthentication() } returns true
+            throw com.hermes.client.data.network.HermesApiException(401, "unauthorized")
+        } andThen readyStatus
         val vm = vm()
         vm.onActivityCreated(processColdStart = true)
         runCurrent()

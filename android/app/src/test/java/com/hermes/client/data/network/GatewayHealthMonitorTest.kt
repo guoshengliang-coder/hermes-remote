@@ -493,6 +493,7 @@ class GatewayHealthMonitorTest {
     }
 
     @Test fun unauthorized_is_reported_without_retry() = runTest {
+        every { api.hasRecoverableAccountAccess() } returns false
         coEvery { api.gatewayStatus() } throws HermesApiException(401, "unauthorized")
         val m = GatewayHealthMonitor(api, FakeConnectivity(true), MutableStateFlow(ConnectionState.Connected), backgroundScope)
         m.probe()
@@ -500,6 +501,20 @@ class GatewayHealthMonitorTest {
         assertTrue(h is GatewayHealth.GatewayUnreachable)
         assertEquals("HR-AUTH-003", (h as GatewayHealth.GatewayUnreachable).detail)
         io.mockk.coVerify(exactly = 1) { api.gatewayStatus() }
+    }
+
+    @Test fun unauthorizedStatusWithRetainedLoginCanRecover() = runTest {
+        every { api.hasRecoverableAccountAccess() } returns true
+        coEvery { api.contractTargetKey() } returns null
+        coEvery { api.gatewayStatus() } throws HermesApiException(
+            401, "unauthorized", errorCode = "HR-AUTH-003",
+        ) andThen ok()
+        val monitor = GatewayHealthMonitor(api, FakeConnectivity(true), MutableStateFlow(ConnectionState.Connected), backgroundScope)
+
+        monitor.probe()
+
+        assertTrue(monitor.health.value is GatewayHealth.Healthy)
+        coVerify(exactly = 2) { api.gatewayStatus() }
     }
 
     @Test fun no_gateway_configured_maps_to_unknown_not_unreachable() = runTest {

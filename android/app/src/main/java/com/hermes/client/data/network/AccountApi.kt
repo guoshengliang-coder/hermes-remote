@@ -1,6 +1,7 @@
 package com.hermes.client.data.network
 
 import com.hermes.client.data.auth.normalizeGatewayBaseUrl
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -117,6 +118,7 @@ open class AccountApi(
             "/v2/auth/refresh",
             payload,
             idempotencyKey = idempotencyKey,
+            dispatcher = refreshDispatcher,
         ).session
     }
 
@@ -266,12 +268,13 @@ open class AccountApi(
         body: JsonObject,
         bearer: String? = null,
         idempotencyKey: String? = null,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
     ): T {
         val request = Request.Builder().url(url(baseUrl, path)).apply {
             bearer?.let { header("Authorization", "Bearer $it") }
             idempotencyKey?.let { header("Idempotency-Key", it) }
         }.post(json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA)).build()
-        return execute(request)
+        return execute(request, dispatcher)
     }
 
     private suspend fun deleteNoContent(
@@ -297,13 +300,20 @@ open class AccountApi(
         }
     }
 
-    private suspend inline fun <reified T> execute(request: Request): T = withContext(Dispatchers.IO) {
+    private suspend inline fun <reified T> execute(
+        request: Request,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ): T = withContext(dispatcher) {
         call(request).execute().use { response ->
             val body = response.body.string()
             if (!response.isSuccessful) throw accountError(response.code, body)
             json.decodeFromString<T>(body)
         }
     }
+
+    // Authenticated synchronous calls may all be waiting in the recovery interceptor.
+    // An elastic IO view gives refresh its own concurrency slot.
+    private val refreshDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     private fun call(request: Request) = okHttp.newCall(request).apply {
         timeout().timeout(ACCOUNT_TIMEOUT_SECONDS, TimeUnit.SECONDS)

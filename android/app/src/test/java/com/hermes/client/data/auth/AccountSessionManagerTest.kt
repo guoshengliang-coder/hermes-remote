@@ -73,6 +73,121 @@ class AccountSessionManagerTest {
         assertEquals("hgr_new", store.account?.refreshToken)
     }
 
+    @Test fun concurrentRejectionsOfTheSameBearerShareOneRotation() = runTest {
+        store.account = session(accessExpiresAt = "2099-01-01T00:00:00Z", selectedDeviceId = "mac-1")
+        server.enqueue(MockResponse.Builder().body("""{
+          "session":{"accessToken":"hga_new","accessExpiresAt":"2099-01-01T00:00:00Z",
+          "refreshToken":"hgr_new","refreshExpiresAt":"2099-02-01T00:00:00Z"}
+        }""").build())
+        val manager = manager()
+        val login = checkNotNull(manager.requestLogin("hga_old"))
+
+        val first = async { manager.recoverAccessToken(login, "hga_old", "HR-AUTH-003") }
+        val second = async { manager.recoverAccessToken(login, "hga_old", "HR-AUTH-003") }
+
+        assertEquals("hga_new", first.await())
+        assertEquals("hga_new", second.await())
+        assertEquals("hga_new", manager.recoverAccessToken(login, "hga_old", "HR-AUTH-004"))
+        assertEquals(1, server.requestCount)
+        assertEquals("mac-1", manager.session.value?.selectedDeviceId)
+    }
+
+    @Test fun concurrentFailedRejectionsWaitForTheSameRefreshResult() = runTest {
+        val requested = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                requested.complete(Unit)
+                check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                return MockResponse.Builder().code(503).build()
+            }
+        }
+        store.account = session(accessExpiresAt = "2099-01-01T00:00:00Z", selectedDeviceId = "mac-1")
+        val manager = manager()
+        val login = checkNotNull(manager.requestLogin("hga_old"))
+
+        val first = async { runCatching { manager.recoverAccessToken(login, "hga_old", null) } }
+        requested.await()
+        val second = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            runCatching { manager.recoverAccessToken(login, "hga_old", null) }
+        }
+        release.countDown()
+
+        assertEquals(first.await().exceptionOrNull(), second.await().exceptionOrNull())
+        assertEquals(1, server.requestCount)
+        assertEquals("hga_old", manager.session.value?.accessToken)
+    }
+
+    @Test fun transientRefreshReusesItsPersistedKeyAfterRestart() = runTest {
+        store.account = session(accessExpiresAt = "2099-01-01T00:00:00Z", selectedDeviceId = "mac-1")
+        server.enqueue(MockResponse.Builder().code(503).build())
+        val manager = manager()
+        val login = checkNotNull(manager.requestLogin("hga_old"))
+
+        runCatching { manager.recoverAccessToken(login, "hga_old", "HR-AUTH-003") }
+
+        val key = checkNotNull(store.account?.pendingRefreshIdempotencyKey)
+        assertEquals(key, server.takeRequest().headers["Idempotency-Key"])
+        assertEquals("hga_old", store.account?.accessToken)
+        server.enqueue(MockResponse.Builder().body("""{
+          "session":{"accessToken":"hga_new","accessExpiresAt":"2099-01-01T00:00:00Z",
+          "refreshToken":"hgr_new","refreshExpiresAt":"2099-02-01T00:00:00Z"}
+        }""").build())
+        assertEquals("hga_new", manager().accessToken())
+        assertEquals(key, server.takeRequest().headers["Idempotency-Key"])
+    }
+
+    @Test fun unusableRefreshReplayRequiresLoginInsteadOfRotatingWithANewKey() = runTest {
+        store.account = session(accessExpiresAt = "2099-01-01T00:00:00Z", selectedDeviceId = "mac-1")
+        server.enqueue(MockResponse.Builder().code(409).body("""{
+          "error":{"code":"HR-ACCOUNT-005","message":"conflict","retryable":false,"recoveryAction":"none"}
+        }""").build())
+        val manager = manager()
+
+        runCatching { manager.recoverAccessToken(checkNotNull(manager.requestLogin("hga_old")), "hga_old", "HR-AUTH-003") }
+
+        assertEquals("HR-AUTH-003", manager.accountReauthenticationReason())
+        assertNull(manager.accessToken())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun lateRefreshSuccessAndFailureCannotChangeTheReplacementLogin() = runTest {
+        val success = MockResponse.Builder().body("""{
+          "session":{"accessToken":"hga_late","accessExpiresAt":"2099-01-01T00:00:00Z",
+          "refreshToken":"hgr_late","refreshExpiresAt":"2099-02-01T00:00:00Z"}
+        }""").build()
+        val revoked = MockResponse.Builder().code(401).build()
+        for (response in listOf(success, revoked)) {
+            val requested = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val release = java.util.concurrent.CountDownLatch(1)
+            server.dispatcher = object : mockwebserver3.Dispatcher() {
+                override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                    requested.complete(Unit)
+                    check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    return response
+                }
+            }
+            store.account = session(accessExpiresAt = "2099-01-01T00:00:00Z", selectedDeviceId = "mac-1")
+            val manager = manager()
+            val oldLogin = checkNotNull(manager.requestLogin("hga_old"))
+            val refreshing = async { manager.recoverAccessToken(oldLogin, "hga_old", null) }
+            try {
+                requested.await()
+                manager.activate(baseUrl(), AccountExchangeResponseDto(
+                    AccountDto("account-2"),
+                    AccountInstallationDto("installation-2", "phone", "android", "Pixel"),
+                    AccountTokensDto("hga_other", "2099-01-01T00:00:00Z", "hgr_other", "2099-02-01T00:00:00Z"),
+                ))
+            } finally {
+                release.countDown()
+            }
+            assertNull(refreshing.await())
+            assertNull(manager.recoverAccessToken(oldLogin, "hga_old", "HR-AUTH-004"))
+            assertEquals("account-2", manager.session.value?.accountId)
+            assertEquals("hga_other", manager.accessToken())
+        }
+    }
+
     @Test fun revoked_refresh_clears_only_account_record_but_keeps_installation_id() = runTest {
         store.account = session(accessExpiresAt = "2026-01-01T00:00:00Z", selectedDeviceId = "mac-1")
         server.enqueue(MockResponse.Builder().code(401).addHeader("Content-Type", "application/json").body("""{
