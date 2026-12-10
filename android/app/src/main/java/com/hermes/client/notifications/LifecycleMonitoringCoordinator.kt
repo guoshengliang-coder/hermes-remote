@@ -31,6 +31,7 @@ private data class MonitoringDecision(
     val mode: LifecycleMonitoringMode,
     val prefs: NotificationPrefs,
     val appInForeground: Boolean,
+    val foregroundEpoch: Long,
 )
 
 /**
@@ -60,6 +61,7 @@ class LifecycleMonitoringCoordinator @Inject constructor(
 ) {
     private val started = AtomicBoolean(false)
     private val foreground = MutableStateFlow(false)
+    private val foregroundEpoch = MutableStateFlow(0L)
     private val ownershipLock = Any()
     private var decisionGeneration = 0L
     @Volatile internal var lifecycleSeam: ((String) -> Unit)? = null
@@ -74,7 +76,16 @@ class LifecycleMonitoringCoordinator @Inject constructor(
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     DebugLog.log("lifecycle", "app foregrounded")
-                    synchronized(ownershipLock) { foreground.value = true }
+                    synchronized(ownershipLock) {
+                        foreground.value = true
+                        if (GatewayConnectionService.budgetApplies) {
+                            GatewayConnectionService.backgroundBudget.enterForeground()
+                            // Even when StateFlow conflates a quick foreground visit, restart an
+                            // active background service under the new budget when the app leaves.
+                            GatewayConnectionService.stop(context)
+                            foregroundEpoch.value++
+                        }
+                    }
                 }
                 Lifecycle.Event.ON_STOP -> {
                     DebugLog.log("lifecycle", "app backgrounded")
@@ -86,7 +97,7 @@ class LifecycleMonitoringCoordinator @Inject constructor(
         appScope.launch {
             combine(
                 settings.prefs,
-                foreground,
+                foreground.combine(foregroundEpoch) { visible, epoch -> visible to epoch },
                 // Keep-alive covers runs this phone is responsible for: ones it started, and
                 // ones whose chat it currently has open (a composed chat stays "visible" across an
                 // app switch). A purely remote run nobody is watching here is left to the inbox.
@@ -94,11 +105,17 @@ class LifecycleMonitoringCoordinator @Inject constructor(
                     map.values.any { (it.startedLocally || it.key in visible) && it.hasActiveWork }
                 }.distinctUntilChanged(),
                 strategyStore.strategy,
-            ) { prefs, appInForeground, trackedActiveRun, strategy ->
+                GatewayConnectionService.backgroundBudget.exhausted,
+            ) { prefs, foregroundState, trackedActiveRun, strategy, budgetExhausted ->
+                val (appInForeground, epoch) = foregroundState
+                val mode = lifecycleMonitoringMode(prefs.enabled, appInForeground, trackedActiveRun, strategy)
                 MonitoringDecision(
-                    lifecycleMonitoringMode(prefs.enabled, appInForeground, trackedActiveRun, strategy),
+                    if (mode == LifecycleMonitoringMode.ACTIVE_BACKGROUND && budgetExhausted) {
+                        LifecycleMonitoringMode.IDLE_BACKGROUND
+                    } else mode,
                     prefs,
                     appInForeground,
+                    epoch,
                 )
             }.distinctUntilChanged().collectLatest { decision ->
                 // Publish ownership before applying it. A previous grace timer can be past its
@@ -164,6 +181,7 @@ class LifecycleMonitoringCoordinator @Inject constructor(
                 // so explicitly restore the socket after that possible close.
                 gatewayClient.connect()
                 if (!GatewayConnectionService.start(context)) {
+                    LifecycleEventJobScheduler.schedule(context)
                     // The system refused the foreground service (Android 12+ restricts background
                     // starts). The run is still worth following, so the socket stays — but without
                     // a service this is an ordinary background process that the system can freeze
