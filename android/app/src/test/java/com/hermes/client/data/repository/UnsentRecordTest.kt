@@ -30,6 +30,14 @@ class UnsentRecordTest {
         attachments = attachments, updatedAt = at,
     )
 
+    @Test fun aQueuedRecordRoundTripsUntrimmedAndMovesIntoTheSameDeliveryJournalSlot() {
+        val queued = record("p/s1", "x".repeat(MAX_UNSENT_CHARS + 500), 10L)
+            .copy(queueOwner = "account-owner")
+        assertEquals(queued, decodeUnsent(encodeUnsent(listOf(queued))).single())
+        val submitting = queued.copy(queueOwner = null, deliveryUnconfirmed = true)
+        assertEquals(listOf(submitting), putUnsent(listOf(queued), submitting))
+    }
+
     @Test fun roundTripsThroughJson() {
         val decoded = decodeUnsent(encodeUnsent(listOf(record("p/s1", "巨浪事业群呢", 10L, code = "HR-SESS-013"))))
         assertEquals(1, decoded.size)

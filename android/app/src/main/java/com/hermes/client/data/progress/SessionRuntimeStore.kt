@@ -961,7 +961,20 @@ class SessionRuntimeStore(
             )
     }
 
-    private suspend fun readActiveStatus(key: SessionRuntimeKey): ActiveSessionStatus? {
+    internal suspend fun readQueueRunStatus(key: SessionRuntimeKey): ActiveSessionStatus? =
+        if (connected && isCurrentDeviceRoute(key)) readActiveStatus(key, requireLiveRow = true) else null
+
+    private val chatQueues = mutableMapOf<Pair<String?, SessionRuntimeKey>,
+        MutableStateFlow<com.hermes.client.ui.chat.QueuedChatMessages>>()
+
+    // Queue mutations come from the main-thread chat coordinator. Use the same owner and stored
+    // session on reopen, even when the live handle has changed.
+    internal fun chatQueue(account: String?, key: SessionRuntimeKey) =
+        chatQueues.getOrPut(account to key) {
+            MutableStateFlow(com.hermes.client.ui.chat.QueuedChatMessages())
+        }
+
+    private suspend fun readActiveStatus(key: SessionRuntimeKey, requireLiveRow: Boolean = false): ActiveSessionStatus? {
         return try {
             // Upstream accepts `profile` but its response does not include one. If this client
             // knows the stored id under two profiles on this Mac, a bare-id match is unsafe.
@@ -972,8 +985,10 @@ class SessionRuntimeStore(
             val matches = chatRepository.activeSessions(key.profile).sessions
                 .filter { it.storedId == key.sessionId }
             when (matches.size) {
-                0 -> ActiveSessionStatus.IDLE
-                1 -> matches.single().status
+                0 -> if (requireLiveRow) null else ActiveSessionStatus.IDLE
+                1 -> matches.single().let { row ->
+                    if (requireLiveRow && row.runtimeId != _runtimes.value[key]?.liveHandle) null else row.status
+                }
                 else -> null // The snapshot has no profile; duplicate stored ids are ambiguous.
             }
         } catch (cancelled: CancellationException) {

@@ -13,6 +13,7 @@ import com.hermes.client.data.progress.SessionRuntimeKey
 import com.hermes.client.data.progress.SessionRuntimeStore
 import com.hermes.client.data.progress.ManualHistoryResult
 import com.hermes.client.data.progress.isActive
+import com.hermes.client.data.repository.ActiveSessionStatus
 import com.hermes.client.data.repository.ChatRepository
 import com.hermes.client.data.repository.ModelSwitchResult
 import com.hermes.client.data.repository.ModelSwitchUnconfirmedException
@@ -31,6 +32,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
@@ -896,6 +898,7 @@ class ChatViewModel @Inject constructor(
         modelScopeRevision++
         _modelSheet.value = ModelSheetUi()
         modelHandleBinding = null
+        bindChatQueue(null)
         localDraft = true
         localDraftOwner = owner
         storedSessionId = id
@@ -1227,6 +1230,7 @@ class ChatViewModel @Inject constructor(
         // A refused send is not a draft and does not go in the composer — it goes back on the
         // transcript as the failed bubble it was, with the code that explains it (HG-49).
         unsentToken = token
+        bindChatQueue(key, owner, token)
         failedSends.clear()
         seedUnsent(token, id, key)
         val ps = pendingShareStore.take(id)
@@ -1799,6 +1803,7 @@ class ChatViewModel @Inject constructor(
         } catch (failure: Exception) { com.hermes.client.data.error.videoFeedbackError(failure, export = true) }
     }
     fun removeAttachment(id: String) {
+        if (queuePersistence.isLocked) return
         if (unsentComposer?.source?.attachments?.none { it.id == id } != false) {
             _state.value.pendingAttachments.firstOrNull { it.id == id }?.stagedFile?.delete()
         }
@@ -1807,6 +1812,7 @@ class ChatViewModel @Inject constructor(
 
     /** Put an edited image back where it came from, under the same id. See [withReplacedAttachment]. */
     fun replaceAttachment(id: String, bytes: ByteArray, mimeType: String, name: String) {
+        if (queuePersistence.isLocked) return
         require(bytes.size <= MAX_DIRECT_ATTACHMENT_BYTES) { "Attachment exceeds 6 MB" }
         mutateState { it.withReplacedAttachment(id, bytes, mimeType, name) }
     }
@@ -2103,7 +2109,7 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             key?.let(runtimeStore::activeSend)?.join()
             unsentWriteJob?.join()
-            unsentStore.readAll(token).forEach { record ->
+            unsentStore.readAll(token).filter { it.queueOwner == null }.forEach { record ->
                 if (record.conversation != null && record.conversation.accountId != accountSessions?.session?.value?.accountId) {
                     return@forEach
                 }
@@ -2351,6 +2357,236 @@ class ChatViewModel @Inject constructor(
             ?: mutateState { it.withDelivery(messageId, delivery) }
     }
 
+    private var chatQueue: MutableStateFlow<QueuedChatMessages>? = null
+    private var chatQueueJob: Job? = null
+    private var chatQueueOwner: String? = null
+    private val queuePersistence = Mutex()
+    private var forceQueueJob: Job? = null
+    private val _queuedMessages = MutableStateFlow(QueuedChatMessages())
+    internal val queuedMessages = _queuedMessages.asStateFlow()
+
+    private fun bindChatQueue(key: SessionRuntimeKey?, owner: String? = null, token: String? = null) {
+        chatQueueJob?.cancel()
+        forceQueueJob?.cancel()
+        val queue = key?.let { runtimeStore.chatQueue(owner, it) }
+        chatQueue = queue
+        chatQueueOwner = owner
+        _queuedMessages.value = queue?.value ?: QueuedChatMessages()
+        if (key == null || queue == null || token == null) return
+        chatQueueJob = viewModelScope.launch {
+            launch { queue.collect { _queuedMessages.value = it } }
+            if (!queue.value.restored) {
+                val restored = unsentStore.readAll(token).asReversed().filter { it.queueOwner == owner }.map { record ->
+                    val attachments = withContext(defaultDispatcher) {
+                        try { restoreUnsentAttachments(record) }
+                        catch (_: java.io.IOException) { null }
+                    }
+                    QueuedChatMessage(record.messageId, record.text, attachments.orEmpty(), record.attachments)
+                }
+                queue.update { current ->
+                    if (current.restored) current
+                    else current.copy(messages = restored, paused = restored.isNotEmpty(), restored = true)
+                }
+            }
+            var unavailableChecks = 0
+            while (chatQueue === queue) {
+                val queued = queue.first { it.next != null }
+                if (chatQueue !== queue) break
+                val candidate = queued.next ?: continue
+                if (candidate.attachmentCount != candidate.attachments.size) {
+                    queue.value = queued.copy(paused = true, forceId = null)
+                    appendQueueAttachmentsLost()
+                } else if (canDeliverQueue(key)) {
+                    val status = runtimeStore.readQueueRunStatus(key)
+                    if (chatQueue !== queue) break
+                    if (queue.value === queued && canDeliverQueue(key)) {
+                        if (status == ActiveSessionStatus.IDLE) {
+                            unavailableChecks = 0
+                            queue.value = queued.copy(dispatchingId = candidate.id)
+                            val delivered = java.util.concurrent.atomic.AtomicBoolean()
+                            try {
+                                dispatch(
+                                    candidate.text, candidate.attachments,
+                                    onDelivered = { delivered.set(true) },
+                                    queuedMessageId = candidate.id,
+                                    onPrepared = { failure ->
+                                        if (failure == null) {
+                                            queue.update { it.remove(candidate.id) }
+                                        } else if (chatQueue === queue) {
+                                            appendQueueNotice(failure.localizedMessage(appLanguage))
+                                        }
+                                    },
+                                )
+                                sendJob?.join()
+                            } finally {
+                                queue.update {
+                                    if (delivered.get()) it.copy(dispatchingId = null)
+                                    else it.copy(dispatchingId = null, paused = it.messages.isNotEmpty(), forceId = null)
+                                }
+                            }
+                        } else {
+                            unavailableChecks = if (status == null) unavailableChecks + 1 else 0
+                            if (unavailableChecks >= 3) {
+                                unavailableChecks = 0
+                                queue.value = queued.copy(paused = true, forceId = null)
+                                appendQueueUnconfirmed()
+                            }
+                        }
+                    }
+                }
+                delay(1250)
+            }
+        }
+    }
+
+    private fun queueRouteIsCurrent(key: SessionRuntimeKey): Boolean {
+        if (localDraft || runtimeKey != key || _sessionAccessState.value == SessionAccessState.OWNED_ELSEWHERE ||
+            connectionState.value !is ConnectionState.Connected
+        ) return false
+        val manager = accountSessions ?: return true
+        val route = manager.transportRoutingContext() ?: return false
+        val session = manager.session.value ?: return false
+        val owner = com.hermes.client.ui.workspace.workspaceSessionKey(listOf(session.baseUrl, session.accountId))
+        return owner == chatQueueOwner && route.deviceId == key.deviceId && route.accountId == boundSendAccountId
+    }
+
+    private fun canDeliverQueue(key: SessionRuntimeKey): Boolean =
+        queueRouteIsCurrent(key) && liveHandleGate.isCompleted &&
+            sendJob?.isActive != true && runtimeStore.activeSend(key) == null
+
+    private fun appendQueueNotice(text: String) = mutateState { state ->
+        state.copy(messages = state.messages + ChatMessage(
+            id = "queue-${java.util.UUID.randomUUID()}", role = Role.SYSTEM, text = text, isError = true,
+        ))
+    }
+
+    private fun appendQueueUnconfirmed() = appendQueueNotice(localized(
+        appLanguage,
+        "无法确认上一回合已结束，待发送消息仍在队列（HR-SYNC-002）。",
+        "The previous turn could not be confirmed as finished. Your message is still queued (HR-SYNC-002).",
+    ))
+
+    private fun appendQueueAttachmentsLost() = appendQueueNotice(localized(
+        appLanguage,
+        "队列中的附件已不可用，请移除该条并重新添加附件（HR-SESS-015）。",
+        "Queued attachments are unavailable. Remove this entry and add the files again (HR-SESS-015).",
+    ))
+
+    internal val queueAvailable: Boolean
+        get() = accountSessions == null || currentDeviceId != null
+
+    internal suspend fun enqueueMessage(text: String): Boolean = queuePersistence.withLock {
+        val key = runtimeKey ?: return@withLock false
+        val queue = chatQueue ?: return@withLock false
+        val owner = chatQueueOwner ?: return@withLock false
+        val token = unsentToken ?: return@withLock false
+        val attachments = _state.value.pendingAttachments
+        if (!queueRouteIsCurrent(key) || unsentComposer != null ||
+            queue.value.stopping || (text.isBlank() && attachments.isEmpty())
+        ) return@withLock false
+        queue.first { it.restored }
+        if (chatQueue !== queue || !queueRouteIsCurrent(key)) return@withLock false
+        val message = QueuedChatMessage("u-${java.util.UUID.randomUUID()}", text, attachments)
+        try {
+            val savedAttachments = stageUnsentAttachments(attachments)
+            check(savedAttachments.size == attachments.size)
+            if (chatQueue !== queue || !queueRouteIsCurrent(key)) return@withLock false
+            unsentStore.saveForDelivery(com.hermes.client.data.repository.UnsentRecord(
+                token = token, messageId = message.id, text = text, attachments = attachments.size,
+                attachmentMeta = savedAttachments, updatedAt = System.currentTimeMillis(), queueOwner = owner,
+            ))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (chatQueue === queue) appendQueueNotice(com.hermes.client.data.error.AppError(
+                com.hermes.client.data.error.AppErrorCode.MESSAGE_JOURNAL_FAILED, retryable = true,
+            ).localizedMessage(appLanguage))
+            return@withLock false
+        }
+        queue.update { it.copy(messages = it.messages + message) }
+        if (chatQueue === queue) {
+            val moved = attachments.mapTo(mutableSetOf()) { it.contentKey }
+            mutateState { it.copy(pendingAttachments = it.pendingAttachments.filterNot { item -> item.contentKey in moved }) }
+        }
+        true
+    }
+
+    internal fun removeQueuedMessage(id: String) {
+        val queue = chatQueue ?: return
+        val token = unsentToken ?: return
+        if (queue.value.stopping || queue.value.dispatchingId == id) return
+        val message = queue.value.messages.firstOrNull { it.id == id } ?: return
+        queue.update { it.copy(stopping = true) }
+        viewModelScope.launch {
+            try {
+                unsentStore.clearAcknowledged(token, id)
+                queue.update { it.remove(id) }
+                message.attachments.forEach { it.stagedFile?.delete() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (chatQueue === queue) appendQueueNotice(com.hermes.client.data.error.AppError(
+                    com.hermes.client.data.error.AppErrorCode.MESSAGE_JOURNAL_FAILED, retryable = true,
+                ).localizedMessage(appLanguage))
+            } finally {
+                queue.update { it.copy(stopping = false) }
+            }
+        }
+    }
+
+    internal fun resumeQueuedMessages() {
+        chatQueue?.update { if (it.stopping) it else it.copy(paused = false) }
+    }
+
+    private enum class StopQueueResult { READY, REJECTED, UNCONFIRMED }
+
+    internal fun forceQueuedMessage(id: String) {
+        val key = runtimeKey ?: return
+        val queue = chatQueue ?: return
+        if (!queueRouteIsCurrent(key) || queue.value.stopping || queue.value.dispatchingId != null) return
+        val selected = queue.value.messages.firstOrNull { it.id == id } ?: return
+        if (selected.attachmentCount != selected.attachments.size) {
+            appendQueueAttachmentsLost()
+            return
+        }
+        val observedRun = runtimeStore.runtimes.value[key]?.runStartedAt
+        val handle = sessionId
+        queue.update { it.copy(stopping = true, paused = true, forceId = null) }
+        forceQueueJob = viewModelScope.launch {
+            try {
+                val ready = withTimeoutOrNull(15_000) {
+                    while (!canDeliverQueue(key)) {
+                        if (!queueRouteIsCurrent(key) || chatQueue !== queue) return@withTimeoutOrNull StopQueueResult.UNCONFIRMED
+                        delay(150)
+                    }
+                    val status = runtimeStore.readQueueRunStatus(key)
+                    if (!queueRouteIsCurrent(key) || chatQueue !== queue || sessionId != handle) return@withTimeoutOrNull StopQueueResult.UNCONFIRMED
+                    if (status == ActiveSessionStatus.IDLE) return@withTimeoutOrNull StopQueueResult.READY
+                    if (status == null || observedRun == null || runtimeStore.runtimes.value[key]?.runStartedAt != observedRun) {
+                        return@withTimeoutOrNull StopQueueResult.UNCONFIRMED
+                    }
+                    if (!requestStop(key, handle, observedRun)) return@withTimeoutOrNull StopQueueResult.REJECTED
+                    while (queueRouteIsCurrent(key) && chatQueue === queue) {
+                        val currentStatus = runtimeStore.readQueueRunStatus(key)
+                        if (!queueRouteIsCurrent(key) || chatQueue !== queue || sessionId != handle) break
+                        val currentRun = runtimeStore.runtimes.value[key]?.runStartedAt
+                        if (currentRun != null && currentRun != observedRun) break
+                        if (currentStatus == ActiveSessionStatus.IDLE) return@withTimeoutOrNull StopQueueResult.READY
+                        delay(350)
+                    }
+                    StopQueueResult.UNCONFIRMED
+                }
+                if (ready == StopQueueResult.READY && chatQueue === queue && queueRouteIsCurrent(key)) {
+                    queue.update { it.copy(paused = false, forceId = id) }
+                } else if (ready != StopQueueResult.REJECTED && chatQueue === queue) {
+                    appendQueueUnconfirmed()
+                }
+            } finally {
+                queue.update { it.copy(stopping = false) }
+            }
+        }
+    }
+
     fun send(
         text: String,
         onPrepared: ((com.hermes.client.data.error.AppError?) -> Unit)? = null,
@@ -2412,8 +2648,9 @@ class ChatViewModel @Inject constructor(
         onDelivered: (() -> Unit)? = null,
         onPrepared: ((com.hermes.client.data.error.AppError?) -> Unit)? = null,
         recoveryMessageId: String? = null,
+        queuedMessageId: String? = null,
     ) {
-        val messageId = recoveryMessageId ?: "u-${java.util.UUID.randomUUID()}"
+        val messageId = queuedMessageId ?: recoveryMessageId ?: "u-${java.util.UUID.randomUUID()}"
         val firstSettings = pendingFirstTurnSettings
         val manager = accountSessions
         val route = manager?.transportRoutingContext()?.takeIf {
@@ -2540,6 +2777,7 @@ class ChatViewModel @Inject constructor(
                 runtimeKey?.let {
                     runtimeStore.beginPrompt(
                         it, text, outgoingImages, outgoingFiles, messageId,
+                        clearPendingAttachments = queuedMessageId == null,
                     )
                 }
                     ?: mutateState { it.withUserMessage(text, outgoingImages, outgoingFiles, messageId) }
@@ -2607,6 +2845,7 @@ class ChatViewModel @Inject constructor(
                     profile = expectedProfile,
                     text = text,
                     isSlash = isSlash,
+                    queueOnly = queuedMessageId != null,
                     attachments = atts,
                     messageId = messageId,
                     onSubmitStarted = {
@@ -2833,6 +3072,7 @@ class ChatViewModel @Inject constructor(
         profile: String?,
         text: String,
         isSlash: Boolean,
+        queueOnly: Boolean = false,
         attachments: List<PendingAttachment>,
         messageId: String,
         onSubmitStarted: suspend () -> Unit,
@@ -2925,7 +3165,7 @@ class ChatViewModel @Inject constructor(
                         append(ref)
                     }
                 }
-                submitAttempt { chat.submit(handle, submittedText) }
+                submitAttempt { chat.submit(handle, submittedText, queueOnly = queueOnly) }
             }
             onAcknowledged()
             // A refusal or lost acknowledgement must leave the journal's original files intact.
@@ -3131,32 +3371,47 @@ class ChatViewModel @Inject constructor(
      * (HR-SYNC-002) rather than claiming a clean interruption we did not observe.
      */
     fun stop() {
-        viewModelScope.launch {
-            runCatching { chat.interrupt(sessionId) }
-                .onSuccess { runtimeKey?.let(runtimeStore::markInterrupted) }
-                .onFailure { error ->
-                    if (error is kotlinx.coroutines.CancellationException) throw error
-                    val upstreamHasNoSuchRun =
-                        (error as? com.hermes.client.data.network.GatewayRpcException)?.code == STALE_SESSION_CODE
-                    if (upstreamHasNoSuchRun) {
-                        runtimeKey?.let(runtimeStore::markInterrupted)
-                        appendSystem(
-                            localizedText(
-                                "这个任务在 Mac 上已经不在运行了，界面状态已同步（HR-SYNC-002）。",
-                                "This task is no longer running on the Mac; the screen has caught up (HR-SYNC-002).",
-                            ).resolve(appLanguage),
-                        )
-                    } else {
-                        appendError(
-                            localizedText(
-                                "停止没有送达，请检查连接后重试（HR-CONN-004）。",
-                                "The stop didn't go through. Check the connection and retry (HR-CONN-004).",
-                            ),
-                        )
-                    }
-                }
+        val key = runtimeKey
+        val handle = sessionId
+        val queue = chatQueue
+        if (forceQueueJob?.isActive == true || queue?.value?.stopping == true) return
+        queue?.update { it.copy(paused = it.messages.isNotEmpty(), forceId = null, stopping = true) }
+        forceQueueJob = viewModelScope.launch {
+            try {
+                requestStop(key, handle)
+            } finally {
+                queue?.update { it.copy(stopping = false) }
+            }
         }
     }
+
+    private suspend fun requestStop(key: SessionRuntimeKey?, handle: String, expectedRun: Long? = null): Boolean =
+        runCatching { chat.interrupt(handle) }.fold(
+            onSuccess = {
+                val sameRun = expectedRun == null || key?.let { runtimeStore.runtimes.value[it]?.runStartedAt } == expectedRun
+                if (runtimeKey == key && sessionId == handle && sameRun) key?.let(runtimeStore::markInterrupted)
+                true
+            },
+            onFailure = { error ->
+                if (error is CancellationException) throw error
+                if (runtimeKey != key || sessionId != handle) return@fold false
+                val upstreamHasNoSuchRun = (error as? GatewayRpcException)?.code == STALE_SESSION_CODE
+                if (upstreamHasNoSuchRun) {
+                    key?.let(runtimeStore::markInterrupted)
+                    appendSystem(localizedText(
+                        "这个任务在 Mac 上已经不在运行了，界面状态已同步（HR-SYNC-002）。",
+                        "This task is no longer running on the Mac; the screen has caught up (HR-SYNC-002).",
+                    ).resolve(appLanguage))
+                } else {
+                    appendQueueNotice(localized(
+                        appLanguage,
+                        "停止没有送达，请检查连接后重试（HR-CONN-004）。",
+                        "The stop didn't go through. Check the connection and retry (HR-CONN-004).",
+                    ))
+                }
+                upstreamHasNoSuchRun
+            },
+        )
 
     private fun appendSystem(text: String) {
         mutateState { current ->

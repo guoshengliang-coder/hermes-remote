@@ -280,10 +280,11 @@ class ChatRepository(private val client: HermesGatewayClient) {
             if (!profile.isNullOrBlank()) put("profile", profile)
         }))
 
-    suspend fun submit(sessionId: String, text: String) {
+    suspend fun submit(sessionId: String, text: String, queueOnly: Boolean = false) {
         client.call("prompt.submit", buildJsonObject {
             put("session_id", sessionId)
             put("text", text)
+            if (queueOnly) put("queued", true)
         })
     }
 
