@@ -2443,3 +2443,12 @@ HG-268 列表补修：在已有和新会话中发消息后返回。分别延迟�
 从电脑端新增或改名后，切回浏览器标签页并检查会话列表。另测单栏从聊天返回、
 重新展开列表栏和暖空列表。慢读取显示顶部细线，列表和标题留在原位，读取终止后清除。
 用移动 Safari/PWA 检查触控与读屏，用减少动态设置检查静态细线。
+
+## Android chat queue — device verification pending
+
+1. Start a turn with a long tool call. Check the right composer action changes from Stop to Send when text or an attachment is present. Submit twice. The queue stays one row tall until expanded. Both messages remain unsent during the tool call, approval, and clarification.
+2. Let the turn end. Confirm the first queued entry starts once after Hermes reports idle. Confirm the second stays queued until the first completes.
+3. Repeat and use **Send now** on the second entry. Check the previous turn is interrupted, the chosen entry starts only after the Mac is idle, and the first entry remains. Repeat when the previous turn ends while the request is in flight.
+4. Use ordinary Stop with a pending queue. Confirm it pauses automatic sending. With a transient disconnect, confirm queued text and attachments stay available and an ambiguous submit uses the existing delivery recovery UI.
+5. Switch conversations and return. Confirm no messages cross conversation or Mac routing boundaries. Inspect narrow layouts with the keyboard open, dark theme and TalkBack. Test a separate client starting a turn during stop and submit to characterize the session-level upstream race.
+6. Kill and reopen the Android process while messages remain queued. Confirm they are restored in order and paused until the user resumes. Repeat with a queued attachment. Remove the staged attachment and confirm the text is never sent by itself.

@@ -3,6 +3,9 @@ package com.hermes.client.data.progress
 import com.hermes.client.data.network.ConnectionState
 import com.hermes.client.data.network.LifecycleEventDto
 import com.hermes.client.data.network.ServerEvent
+import com.hermes.client.data.repository.ActiveSession
+import com.hermes.client.data.repository.ActiveSessionsSnapshot
+import com.hermes.client.data.repository.ActiveSessionStatus
 import com.hermes.client.data.repository.ChatRepository
 import com.hermes.client.data.repository.SubagentStatus
 import com.hermes.client.data.repository.ProfileManager
@@ -49,6 +52,34 @@ class SessionRuntimeStoreTest : SessionRuntimeTest() {
         val connection: MutableStateFlow<ConnectionState>,
         val chat: ChatRepository,
     )
+
+    @Test fun queuedFollowUpNeedsAnExplicitIdleStatusForItsBoundHandle() = runTest {
+        val fixture = fixture()
+        val key = fixture.store.register("stored", "personal")
+        fixture.store.bindLiveHandle(key, "live")
+        coEvery { fixture.chat.activeSessions("personal") } returnsMany listOf(
+            ActiveSessionsSnapshot(emptyList()),
+            ActiveSessionsSnapshot(listOf(ActiveSession("other", "stored", ActiveSessionStatus.IDLE))),
+            ActiveSessionsSnapshot(listOf(ActiveSession("live", "stored", ActiveSessionStatus.WAITING))),
+            ActiveSessionsSnapshot(listOf(ActiveSession("live", "stored", ActiveSessionStatus.IDLE))),
+        )
+
+        assertEquals(null, fixture.store.readQueueRunStatus(key))
+        assertEquals(null, fixture.store.readQueueRunStatus(key))
+        assertEquals(ActiveSessionStatus.WAITING, fixture.store.readQueueRunStatus(key))
+        assertEquals(ActiveSessionStatus.IDLE, fixture.store.readQueueRunStatus(key))
+    }
+
+    @Test fun queuedFollowUpLeavesTheNextDraftAttachmentInTheComposer() = runTest {
+        val store = fixture().store
+        val key = store.register("queue", "personal")
+        val draftAttachment = com.hermes.client.ui.chat.PendingAttachment("draft", byteArrayOf(1), "image/png")
+        store.updateChat(key) { it.copy(pendingAttachments = listOf(draftAttachment)) }
+
+        store.beginPrompt(key, "Earlier queued follow-up", clearPendingAttachments = false)
+
+        assertEquals(listOf(draftAttachment), store.runtimes.value.getValue(key).chat.pendingAttachments)
+    }
 
     @Test fun an_unknown_local_turn_does_not_block_history_or_steal_same_text_identity() = runTest {
         val store = fixture().store

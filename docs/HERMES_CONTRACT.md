@@ -498,7 +498,7 @@ at build time (and checks this table against) and which the dev mock enforces in
 | `session.workspace.move` | `SessionWorkspaceMoveParams` | `cwd`, `profile`, `session_key` | `session_key`, `cwd`, `profile`? | present, unvalidated |
 | `session.resume` | `SessionResumeParams` | `close_on_disconnect`, `cols`, `defer_history`, `eager_build`, `lazy`, `omit_messages`, `profile`, `session_id`, `source` | `session_id`, `source`, `omit_messages`, `profile`? | present, unvalidated |
 | `session.archive` | `SessionArchiveParams` (v0.22.5) | `session_id`, `session_key`, `archived`, `profile` | `session_id`, `archived`, `profile`? | absent; explicit method-not-found selects old REST |
-| `prompt.submit` | `PromptSubmitParams` | `confirm_empty_truncate`, `confirm_truncate`, `display_kind`, `hosted_task`, `hosted_terminal_callback`, `interrupted`, `profile`, `queued`, `rebind_survivor_row_ids`, `session_id`, `surface`, `text`, `title_preview`, `truncate_before_message_id`, `truncate_before_row_id`, `truncate_before_user_ordinal`, `turn_author`, `voice_context` | `session_id`, `text` | present, unvalidated |
+| `prompt.submit` | `PromptSubmitParams` | `confirm_empty_truncate`, `confirm_truncate`, `display_kind`, `hosted_task`, `hosted_terminal_callback`, `interrupted`, `profile`, `queued`, `rebind_survivor_row_ids`, `session_id`, `surface`, `text`, `title_preview`, `truncate_before_message_id`, `truncate_before_row_id`, `truncate_before_user_ordinal`, `turn_author`, `voice_context` | `session_id`, `text`, `queued` (Android queue drain only) | present, unvalidated |
 | `slash.exec` | `SlashExecParams` | `command`, `profile`, `session_id` | `session_id`, `command` | present, unvalidated |
 | `complete.path` | `CompletePathParams` | `cwd`, `profile`, `session_id`, `word` | `session_id`, `word` | present, unvalidated |
 | `config.get` | `ConfigGetParams` | `cwd`, `key`, `profile`, `session_id` | `key`, `session_id` | present, unvalidated |
@@ -531,6 +531,13 @@ at build time (and checks this table against) and which the dev mock enforces in
 `status` (`starting` / `working` / `waiting` / `idle`). Its current handler ignores `profile` and
 does not return a profile field. Android only applies a stored-id match when its known identities
 are unambiguous, and falls back to the older probe path when this method is unavailable.
+
+Android drains queued entries after an explicit idle row for the bound live handle. Queue-drained
+`prompt.submit` sets `queued: true` so a turn that starts between that read and delivery does not
+get redirected by the follow-up. The installed Hermes handler distinguishes this flag in
+`_handle_busy_submit`. `session.interrupt` remains session-scoped for ordinary chats; the installed
+handler only offers a conditional hosted-task ID for hosted rooms. An intervening turn from another
+surface can still race a stop if its start has not reached the app.
 
 What the audit found and how each was fixed — every fix is one params form **both** servers accept,
 so nothing here depends on guessing the version:

@@ -231,6 +231,14 @@ conversation or Mac default. See `../docs/ACCOUNT_DATA_SYNC_MODELS.md` for scope
 
 The upstream client is Kotlin + Jetpack Compose and already implements Hermes REST, `/api/ws` JSON-RPC, sessions, streaming chat, Markdown, attachments, reconnect, and encrypted credential storage. Hermes Remote retains those foundations and routes them through the HK Relay.
 
+## Chat queue
+
+In an active account-routed chat, typing switches the right composer action from Stop to Send.
+Messages submitted during a run are stored on the phone, and the open chat drains them in order
+after Hermes confirms idle. **Send now** interrupts the session and sends the selected entry after
+idle. Ordinary Stop pauses the queue. Entries recovered after process death are also paused. An
+entry can carry attachments and cannot send if any staged attachment is unavailable.
+
 ## First UI pass
 
 ### HG-197 large-screen workspace

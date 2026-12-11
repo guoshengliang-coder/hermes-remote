@@ -517,11 +517,16 @@ fun ChatScreen(
     }
     var preparingAttachments by remember(sessionId) { androidx.compose.runtime.mutableIntStateOf(0) }
     val attachingSessions by vm.attachingSessions.collectAsStateWithLifecycle()
-    val canSend = !draftBusy && !messageActionBusy && composerRecoveryError == null && preparingAttachments == 0 && attachingSessions == 0 && canSend(
+    val queued by vm.queuedMessages.collectAsStateWithLifecycle()
+    val queueScope = androidx.compose.runtime.rememberCoroutineScope()
+    var savingQueue by remember(sessionId) { mutableStateOf(false) }
+    val hasOutgoingContent = draft.isNotBlank() || state.pendingAttachments.isNotEmpty()
+    val showStop = state.isGenerating && sessionWritable && (!hasOutgoingContent || !vm.queueAvailable)
+    val canSend = !savingQueue && !queued.stopping && !draftBusy && !messageActionBusy && composerRecoveryError == null && preparingAttachments == 0 && attachingSessions == 0 && canSend(
         connected,
         draft.isNotBlank(),
         state.pendingAttachments.isNotEmpty(),
-        state.isGenerating,
+        state.isGenerating && (onDraftSend != null || !vm.queueAvailable),
         writable = sessionWritable,
     )
     val haptic = LocalHapticFeedback.current
@@ -534,15 +539,29 @@ fun ChatScreen(
 
     fun submitTyped() {
         val sentText = draft
+        fun clearSubmittedDraft() {
+            if (draft != sentText) return
+            draft = ""
+            vm.clearDraft()
+            sendToBottomTick = System.currentTimeMillis()
+            collapseComposer()
+        }
+        if (state.isGenerating || queued.messages.isNotEmpty()) {
+            if (savingQueue) return
+            savingQueue = true
+            queueScope.launch {
+                try {
+                    if (vm.enqueueMessage(sentText)) clearSubmittedDraft()
+                } finally {
+                    savingQueue = false
+                }
+            }
+            return
+        }
         vm.send(sentText) { failure ->
             if (failure != null) {
                 android.widget.Toast.makeText(context, failure.localizedMessage(language), android.widget.Toast.LENGTH_LONG).show()
-            } else if (draft == sentText) {
-                draft = ""
-                vm.clearDraft()
-                sendToBottomTick = System.currentTimeMillis()
-                collapseComposer()
-            }
+            } else clearSubmittedDraft()
         }
     }
 
@@ -1564,6 +1583,9 @@ fun ChatScreen(
                         },
                     )
                 }
+                if (queued.messages.isNotEmpty() && sessionWritable) {
+                    QueuedChatBar(queued, connected, sessionId, language, vm::forceQueuedMessage, vm::removeQueuedMessage, vm::resumeQueuedMessages)
+                }
                 ComposerSurface(
                     expanded = sessionWritable && composerFocused,
                     modifier = Modifier.fillMaxWidth().heightIn(
@@ -1686,10 +1708,11 @@ fun ChatScreen(
                                     Icon(Icons.Rounded.Add, contentDescription = localized(language, "添加内容", "Add content"), modifier = Modifier.size(28.dp))
                                 }
                                 ComposerActionButton(
-                                    isStop = state.isGenerating && sessionWritable,
-                                    enabled = (state.isGenerating && sessionWritable) || canSend,
+                                    isStop = showStop,
+                                    enabled = (showStop && !queued.stopping) || canSend,
                                     language = language,
-                                    onClick = if (state.isGenerating && sessionWritable) stopGeneration else ({ submit() }),
+                                    onClick = if (showStop) stopGeneration else ({ submit() }),
+                                    queueing = state.isGenerating || queued.messages.isNotEmpty(),
                                 )
                             }
                         }
@@ -1708,11 +1731,12 @@ fun ChatScreen(
                                 onSend = { submit() },
                             )
                             when {
-                                state.isGenerating && sessionWritable -> ComposerActionButton(
-                                    isStop = true, enabled = true, language = language, onClick = stopGeneration,
+                                showStop -> ComposerActionButton(
+                                    isStop = true, enabled = !queued.stopping, language = language, onClick = stopGeneration,
                                 )
-                                canSend -> ComposerActionButton(
-                                    isStop = false, enabled = true, language = language, onClick = { submit() },
+                                hasOutgoingContent -> ComposerActionButton(
+                                    isStop = false, enabled = canSend, language = language, onClick = { submit() },
+                                    queueing = state.isGenerating || queued.messages.isNotEmpty(),
                                 )
                                 else -> IconButton(onClick = { showAttachSheet = true }, enabled = sessionWritable && !draftBusy) {
                                     Icon(Icons.Rounded.Add, contentDescription = localized(language, "添加内容", "Add content"), modifier = Modifier.size(28.dp))

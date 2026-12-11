@@ -88,7 +88,11 @@ data class UnsentRecord(
     /** HG-237: outcome is unknown, never a refused/retryable send. */
     val deliveryUnconfirmed: Boolean = false,
     val conversation: PendingSendConversation? = null,
+    /** A queued turn is durable but has never been submitted. */
+    val queueOwner: String? = null,
 )
+
+private val UnsentRecord.isDurable: Boolean get() = conversation != null || queueOwner != null
 
 const val UNSENT_RECORD_VERSION = 3
 
@@ -125,10 +129,10 @@ fun encodeUnsent(records: List<UnsentRecord>): String {
     val ordered = records
         .filter { it.token.isNotBlank() && it.messageId.isNotBlank() && (it.text.isNotBlank() || it.attachments > 0) }
         .sortedByDescending { it.updatedAt }
-        .sortedByDescending { it.conversation != null }
+        .sortedByDescending { it.isDurable }
         .take(MAX_PERSISTED_UNSENT)
         .map {
-            if (it.conversation != null) it else it.copy(text = it.text.take(MAX_UNSENT_CHARS), composer = it.composer?.let { composer ->
+            if (it.isDurable) it else it.copy(text = it.text.take(MAX_UNSENT_CHARS), composer = it.composer?.let { composer ->
                 composer.copy(text = composer.text.take(MAX_UNSENT_CHARS))
             })
         }
@@ -137,7 +141,7 @@ fun encodeUnsent(records: List<UnsentRecord>): String {
     var durableBudget = DURABLE_SEND_BYTES
     for (record in ordered) {
         val encoded = runCatching { unsentJson.encodeToString(record) }.getOrNull() ?: continue
-        if (record.conversation != null) {
+        if (record.isDurable) {
             val size = encoded.toByteArray(Charsets.UTF_8).size + 2
             if (size > durableBudget) continue
             durableBudget -= size
@@ -240,7 +244,7 @@ class UnsentStore internal constructor(
     override val pendingConversations = records.map { records -> records.filter { it.conversation != null } }
 
     override val tokens: Flow<Set<String>> = records.map { list ->
-        list.filter { it.composer?.withdrawn != true && !it.deliveryUnconfirmed }.mapTo(mutableSetOf()) { it.token }
+        list.filter { it.queueOwner == null && it.composer?.withdrawn != true && !it.deliveryUnconfirmed }.mapTo(mutableSetOf()) { it.token }
     }
 
     override suspend fun read(token: String): UnsentRecord? = runCatching {
@@ -264,7 +268,7 @@ class UnsentStore internal constructor(
             val next = putUnsent(decodeUnsent(prefs[key]), record)
             val encoded = encodeUnsent(next)
             val saved = decodeUnsent(encoded)
-            check(record in saved && next.filter { it.conversation != null }.all { it in saved }) {
+            check(record in saved && next.filter { it.isDurable }.all { it in saved }) {
                 "message exceeds recovery capacity"
             }
             prefs[key] = encoded
