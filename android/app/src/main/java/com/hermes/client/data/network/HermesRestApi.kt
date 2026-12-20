@@ -52,6 +52,10 @@ sealed interface GatewayProbeResult {
     data class Unreachable(val cause: String?) : GatewayProbeResult
 }
 
+/** Same key for local task filtering and authenticated transfers. Never resolves credentials. */
+internal fun com.hermes.client.data.auth.AccountSession.downloadOwnerKey(device: String): String =
+    "account:${baseUrl.trimEnd('/')}#$accountId#$installationId#$device"
+
 class HermesRestApi(
     private val okHttp: OkHttpClient,
     private val json: Json,
@@ -497,7 +501,9 @@ class HermesRestApi(
     suspend fun artifactOwnerKey(deviceId: String?): String? {
         accountSessionManager?.connection(deviceId)?.let { account ->
             val owner = accountSessionManager.session.value ?: return null
-            return "account:${account.baseUrl.trimEnd('/')}#${owner.accountId}#${owner.installationId}#${account.deviceId}"
+            if (account.accountId != owner.accountId || account.login != owner.modelSyncGeneration ||
+                account.baseUrl != owner.baseUrl) return null
+            return owner.downloadOwnerKey(account.deviceId)
         }
         val account = accountConnection(deviceId) ?: return null
         return "account:${normalizeGatewayBaseUrl(account.baseUrl).trimEnd('/')}#${deviceId ?: account.deviceId}"

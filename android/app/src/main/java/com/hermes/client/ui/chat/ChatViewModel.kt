@@ -8,6 +8,8 @@ import com.hermes.client.data.network.HermesApiException
 import com.hermes.client.data.network.GatewayRpcException
 import com.hermes.client.data.network.ProfileDto
 import com.hermes.client.data.network.str
+import com.hermes.client.data.network.ModelTarget
+import com.hermes.client.data.network.downloadOwnerKey
 import com.hermes.client.data.progress.SessionRunPhase
 import com.hermes.client.data.progress.SessionRuntimeKey
 import com.hermes.client.data.progress.SessionRuntimeStore
@@ -592,7 +594,19 @@ class ChatViewModel @Inject constructor(
         fileRepository.previewDocument(path, currentDeviceId, INLINE_PREVIEW_MAX_BYTES)
 
     val fileDownloads get() = artifactDownloads?.tasks ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList<com.hermes.client.data.downloads.ArtifactDownloadTask>())
-    suspend fun fileDownloadOwner() = artifactDownloads?.owner(currentDeviceId)
+    // This runs on chat mount, even without files. A bearer refresh here used to throw
+    // shared connection failures into Compose. Real transfers still authenticate separately.
+    fun fileDownloadOwner(): String? {
+        val account = accountSessions?.session?.value ?: return null
+        val device = currentDeviceId?.takeIf { it.isNotBlank() } ?: return null
+        if (account.accountId != boundSendAccountId || account.modelSyncGeneration != boundLogin ||
+            accountSessions.transportMode() != com.hermes.client.data.auth.AccountTransportMode.ACCOUNT) return null
+        return account.downloadOwnerKey(device)
+    }
+
+    suspend fun observeDownloadOwner(update: (String?) -> Unit) {
+        accountSessions?.session?.collect { update(fileDownloadOwner()) }
+    }
     fun completedDownload(task: com.hermes.client.data.downloads.ArtifactDownloadTask) = artifactDownloads?.completedFile(task)
     fun pauseFileDownload(id: String) { artifactDownloads?.pause(id) }
     fun cancelFileDownload(id: String) { artifactDownloads?.cancel(id) }
@@ -862,6 +876,7 @@ class ChatViewModel @Inject constructor(
     private var pendingRecreatedId: String? = null
     private var currentProfile: String? = null
     private var currentDeviceId: String? = null
+    private var boundLogin: String? = null
     private var boundSendAccountId: String? = null
     private var liveHandleGate = CompletableDeferred<String>()
     private val resumeMutex = Mutex()
@@ -879,13 +894,27 @@ class ChatViewModel @Inject constructor(
     private var localDraft = false
     private var draftLoadJob: Job? = null
     private var modelScopeRevision = 0L
+    private var displayedRuntime: ModelTarget? = null
+
+    // A background recovery can bind a new handle independently of this screen's resume.
+    // That handle can refresh the label, but never grants permission to send.
+    private fun applyLiveModel(key: SessionRuntimeKey) {
+        if (runtimeKey != key || localDraft || _botOrigin.value != null) return
+        val handle = runtimeStore.runtimes.value[key]?.liveHandle ?: return
+        val target = ModelTarget(chat.connectionGeneration, key.sessionId, handle, key.profile)
+        if (displayedRuntime != target) displayedRuntime = null
+        val live = chat.liveModels.display(target) ?: return
+        displayedRuntime = target
+        _currentModel.value = live.model
+        _currentProvider.value = live.provider
+    }
+
     private var modelHandleBinding: Pair<String, Int>? = null
     private var draftModelJob: Job? = null
     private var draftModelRevision = 0L
     private var localDraftOwner: List<String?>? = null
     private val _draftModelRead = MutableStateFlow(DraftModelReadState())
     val draftModelRead: StateFlow<DraftModelReadState> = _draftModelRead.asStateFlow()
-    private var pendingFirstTurnSettings: FirstTurn? = null
 
     fun openLocalDraft(id: String, profile: String, cwd: String?) {
         val device = accountSessions?.session?.value?.selectedDeviceId
@@ -894,6 +923,7 @@ class ChatViewModel @Inject constructor(
         draftModelJob?.cancel()
         draftModelRevision++
         modelScopeRevision++
+        manualRetryModel = null
         _modelSheet.value = ModelSheetUi()
         modelHandleBinding = null
         localDraft = true
@@ -903,6 +933,7 @@ class ChatViewModel @Inject constructor(
         currentProfile = profile
         currentDeviceId = device
         val account = accountSessions?.session?.value
+        boundLogin = account?.modelSyncGeneration
         boundSendAccountId = account?.accountId ?: accountSessions?.transportRoutingContext()?.accountId
         conversationDrafts = draftStore.forOwner(com.hermes.client.ui.workspace.workspaceSessionKey(listOf(
             account?.baseUrl.orEmpty(), account?.accountId ?: "signed-out")))
@@ -1062,8 +1093,7 @@ class ChatViewModel @Inject constructor(
         liveHandleGate = CompletableDeferred<String>().also {
             it.completeExceptionally(IllegalStateException("created conversation needs a live handle"))
         }
-        pendingFirstTurnSettings = turn
-        dispatch(turn.text, turn.files, turn.onDelivered, recoveryMessageId = turn.recoveryMessageId)
+        dispatch(turn.text, turn.files, turn.onDelivered, recoveryMessageId = turn.recoveryMessageId, firstSettings = turn)
         return true
     }
 
@@ -1080,7 +1110,6 @@ class ChatViewModel @Inject constructor(
         draftLoadJob?.cancel()
         draftModelRevision++
         draftModelJob?.cancel()
-        if (storedSessionId != id) pendingFirstTurnSettings = null
         setAppLanguage(language)
         // Configuration changes recreate the composition and re-run its LaunchedEffect, while the
         // navigation-scoped ViewModel and runtime remain alive. Reopening the same key used to mark
@@ -1115,6 +1144,7 @@ class ChatViewModel @Inject constructor(
             return
         }
         modelScopeRevision++
+        manualRetryModel = null
         _modelSheet.value = ModelSheetUi()
         modelHandleBinding = null
         deliveryCheckJobs.values.forEach { it.cancel() }
@@ -1138,6 +1168,7 @@ class ChatViewModel @Inject constructor(
         storedSessionId = id
         currentProfile = profile
         currentDeviceId = resolvedDevice
+        boundLogin = account?.modelSyncGeneration
         boundSendAccountId = account?.accountId ?: accountSessions?.transportRoutingContext()?.accountId
         _sessionAccessState.value = SessionAccessState.UNKNOWN
         val key = runtimeStore.register(id, profile, resolvedDevice)
@@ -1160,6 +1191,7 @@ class ChatViewModel @Inject constructor(
         }
         // Notifications name the task by this title; keep the runtime store in step.
         runtimeStore.setTitle(key, initialTitle?.takeIf { it.isNotBlank() } ?: cachedMeta?.title)
+        displayedRuntime = null
         _currentModel.value = cachedMeta?.model?.ifBlank { null }
         _currentProvider.value = cachedMeta?.provider?.ifBlank { null }
         _botOrigin.value = com.hermes.client.ui.sessions.botOriginOf(cachedMeta)
@@ -1248,11 +1280,13 @@ class ChatViewModel @Inject constructor(
             val meta = runCatching {
                 sessions.sessionMeta(id, profile, currentDeviceId)
             }.getOrNull()
-            if (storedSessionId == id && meta != null) {
+            if (runtimeKey == key && meta != null) {
                 _sessionTitle.value = displaySessionTitle(meta.title, fallbackTitle)
                 runtimeStore.setTitle(key, meta.title)
-                _currentModel.value = meta.model?.ifBlank { null }
-                _currentProvider.value = meta.provider?.ifBlank { null }
+                if (displayedRuntime == null) {
+                    _currentModel.value = meta.model?.ifBlank { null }
+                    _currentProvider.value = meta.provider?.ifBlank { null }
+                }
                 com.hermes.client.ui.sessions.botOriginOf(meta)?.let { late ->
                     if (_botOrigin.value == null) {
                         // Classified only now — a deep link or a notification opened this before
@@ -1428,8 +1462,7 @@ class ChatViewModel @Inject constructor(
             }
         }
         pendingShareStore.takeTurn(account?.accountId, resolvedDevice, profile, id)?.let { turn ->
-            pendingFirstTurnSettings = turn
-            dispatch(turn.text, turn.files, turn.onDelivered, recoveryMessageId = turn.recoveryMessageId)
+            dispatch(turn.text, turn.files, turn.onDelivered, recoveryMessageId = turn.recoveryMessageId, firstSettings = turn)
         }
         titleJob?.cancel()
         titleJob = viewModelScope.launch {
@@ -1449,6 +1482,7 @@ class ChatViewModel @Inject constructor(
                         )
                     }
                     if (event.type == "session.info" && (event.sessionId == sessionId || event.sessionId == storedSessionId)) {
+                        applyLiveModel(key)
                         // Live workspace: cwd/branch straight from the gateway. Keep the repo root
                         // we already know when the folder did not change (session.info omits it).
                         val cwd = event.str("cwd")?.ifBlank { null }
@@ -1558,8 +1592,11 @@ class ChatViewModel @Inject constructor(
                     if (runtimeKey == key && metadata != null) {
                         val fallback = localized(appLanguage, "会话", "Chat")
                         _sessionTitle.value = displaySessionTitle(metadata.title, fallback)
-                        _currentModel.value = metadata.model?.ifBlank { null }
-                        _currentProvider.value = metadata.provider?.ifBlank { null }
+                        applyLiveModel(key)
+                        if (displayedRuntime == null) {
+                            _currentModel.value = metadata.model?.ifBlank { null }
+                            _currentProvider.value = metadata.provider?.ifBlank { null }
+                        }
                     }
                 }
                 // Text is authoritative immediately; media hydration may finish just after the
@@ -1899,7 +1936,20 @@ class ChatViewModel @Inject constructor(
     }
 
     /** A send that raised, kept so the bubble's tap-to-retry can replay it with its attachments. */
-    private data class FailedSend(val text: String, val attachments: List<PendingAttachment>, val error: com.hermes.client.data.error.AppError)
+    private data class FailedSend(
+        val text: String, val attachments: List<PendingAttachment>,
+        val error: com.hermes.client.data.error.AppError, val settings: FirstTurn? = null,
+    )
+
+    // Only an explicit, successfully applied switch can supersede the saved first-turn intent.
+    // In particular, late defaults and session metadata must never silently retarget a retry.
+    private var manualRetryModel: Pair<String, String>? = null
+
+    private fun retrySettings(settings: FirstTurn?): FirstTurn? {
+        val (provider, model) = manualRetryModel ?: return settings
+        if (settings?.model == null || settings.model == model && settings.provider == provider) return settings
+        return settings.copy(model = model, provider = provider, reasoning = null)
+    }
 
     /**
      * This map used to be the ONLY record of why a send failed, and it dies with the ViewModel —
@@ -2016,10 +2066,10 @@ class ChatViewModel @Inject constructor(
     /** Which conversation the entries in [failedSends] belong to, so the store write is addressed. */
     private var unsentToken: String? = null
 
-    private fun rememberUnsent(messageId: String, failed: FailedSend, token: String? = unsentToken) {
+    private fun rememberUnsent(messageId: String, failed: FailedSend, token: String? = unsentToken): Job? {
         if (token == unsentToken) failedSends[messageId] = failed
-        if (token == null) return
-        writeUnsent {
+        if (token == null) return null
+        return writeUnsent {
             unsentStore.save(
                 com.hermes.client.data.repository.UnsentRecord(
                     token = token,
@@ -2142,7 +2192,18 @@ class ChatViewModel @Inject constructor(
                         retryable = record.retryable && !lost,
                         stage = "prompt_submit",
                     ),
+                    record.conversation?.takeIf { it.model != null || it.reasoning != null }?.let {
+                        FirstTurn(record.text, restored.orEmpty(), it.cwd, it.model, it.provider, it.reasoning)
+                    },
                 )
+                val intent = record.conversation
+                if (!lost && code == com.hermes.client.data.error.AppErrorCode.FIRST_MODEL_UNVERIFIED &&
+                    intent?.model != null && intent.provider != null && intent.sessionId == sessionId &&
+                    intent.deviceId == currentDeviceId && intent.profile == currentProfile &&
+                    _modelSheet.value.confirmation == null && runtimeStore.takeModelQuestion(record.messageId)
+                ) {
+                    _modelSheet.value = ModelSheetUi(confirmation = ModelConfirmation(intent.provider, intent.model, false))
+                }
                 record.composer?.let { composer ->
                     val attachments = withContext(defaultDispatcher) {
                         restoreUnsentAttachments(record.copy(attachments = composer.attachments, attachmentMeta = composer.attachmentMeta))
@@ -2322,12 +2383,12 @@ class ChatViewModel @Inject constructor(
             failedSends.remove(messageId)
             runtimeKey?.let { runtimeStore.removeMessage(it, messageId) }
                 ?: mutateState { it.withoutMessage(messageId) }
-            dispatch(failed.text, failed.attachments, recoveryMessageId = messageId)
+            dispatch(failed.text, failed.attachments, recoveryMessageId = messageId, firstSettings = retrySettings(failed.settings))
         } else {
             forgetUnsent(messageId)
             runtimeKey?.let { runtimeStore.removeMessage(it, messageId) }
                 ?: mutateState { it.withoutMessage(messageId) }
-            dispatch(failed.text, failed.attachments)
+            dispatch(failed.text, failed.attachments, firstSettings = retrySettings(failed.settings))
         }
     }
 
@@ -2388,7 +2449,7 @@ class ChatViewModel @Inject constructor(
             clearRecoveryEditor()
             mutateState { it.copy(pendingAttachments = emptyList()) }
         }
-        dispatch(text, atts, onDelivered, prepared)
+        dispatch(text, atts, onDelivered, prepared, firstSettings = retrySettings(editor?.source?.settings))
         return true
     }
 
@@ -2412,22 +2473,27 @@ class ChatViewModel @Inject constructor(
         onDelivered: (() -> Unit)? = null,
         onPrepared: ((com.hermes.client.data.error.AppError?) -> Unit)? = null,
         recoveryMessageId: String? = null,
+        firstSettings: FirstTurn? = null,
     ) {
         val messageId = recoveryMessageId ?: "u-${java.util.UUID.randomUUID()}"
-        val firstSettings = pendingFirstTurnSettings
         val manager = accountSessions
         val route = manager?.transportRoutingContext()?.takeIf {
             it.deviceId == currentDeviceId && it.accountId == boundSendAccountId
         }
+        var firstGeneration: Int? = null
         val owner = route?.let {
-            com.hermes.client.data.network.SendTransportOwner(it) { manager?.transportRoutingContext() }
+            com.hermes.client.data.network.SendTransportOwner(it) {
+                manager?.transportRoutingContext()?.takeIf {
+                    firstGeneration == null || firstGeneration == chat.connectionGeneration
+                }
+            }
         }
         if (manager != null && owner == null) {
             val failure = com.hermes.client.data.error.AppError(
                 com.hermes.client.data.error.AppErrorCode.SESSION_PROFILE_UNCONFIRMED, retryable = false,
             )
             if (onPrepared != null) onPrepared(failure)
-            else if (recoveryMessageId == null) rememberUnsent(messageId, FailedSend(text, atts, failure))
+            else if (recoveryMessageId == null) rememberUnsent(messageId, FailedSend(text, atts, failure, firstSettings))
             return
         }
         if (route != null && recoveryMessageId == null) {
@@ -2495,6 +2561,7 @@ class ChatViewModel @Inject constructor(
                             conversation = route?.let { com.hermes.client.data.repository.PendingSendConversation(
                                 accountId = it.accountId, deviceId = it.deviceId, profile = expectedProfile,
                                 sessionId = expectedStoredId, cwd = firstSettings?.cwd ?: _workspace.value?.cwd,
+                                model = firstSettings?.model, provider = firstSettings?.provider, reasoning = firstSettings?.reasoning,
                             ) },
                         )
                         unsentStore.saveForDelivery(preparation)
@@ -2508,7 +2575,7 @@ class ChatViewModel @Inject constructor(
                         )
                         if (onPrepared != null) onPrepared(failure)
                         else {
-                            rememberUnsent(messageId, FailedSend(text, atts, failure), expectedToken)
+                            rememberUnsent(messageId, FailedSend(text, atts, failure, firstSettings), expectedToken)?.join()
                             runtimeKey?.let { key -> runtimeStore.updateChat(key) {
                                 it.withUserMessage(text, messageId = messageId).withDelivery(
                                     messageId, com.hermes.client.domain.DeliveryState.FAILED,
@@ -2555,7 +2622,7 @@ class ChatViewModel @Inject constructor(
                 com.hermes.client.data.diagnostics.DebugLog.log(
                     "session", "send($expectedStoredId) waiting for live handle",
                 )
-                val initialHandle = try {
+                val openedHandle = try {
                     // Includes time waiting for the resume mutex and the recovery RPC. A hung
                     // open/resume used to turn the nominal 25-second deadline into an endless wait.
                     withTimeout(LIVE_HANDLE_TIMEOUT_MS) {
@@ -2577,24 +2644,37 @@ class ChatViewModel @Inject constructor(
                 check(storedSessionId == expectedStoredId || storedSessionId == pendingRecreatedId) {
                     "conversation changed before send"
                 }
-                if (firstSettings != null) {
-                    if (firstSettings.model != null && firstSettings.provider != null) {
-                        when (chat.switchSessionModel(initialHandle, firstSettings.provider, firstSettings.model, false)) {
-                            ModelSwitchResult.ConfirmationRequired -> {
-                                _modelSheet.value = ModelSheetUi(confirmation = ModelConfirmation(firstSettings.provider, firstSettings.model, false))
-                                throw IllegalStateException("Model selection requires confirmation")
-                            }
-                            is ModelSwitchResult.Applied -> {
-                                _currentModel.value = firstSettings.model
-                                _currentProvider.value = firstSettings.provider
-                                _explicitSessionOverride.value = true
-                            }
-                            ModelSwitchResult.Deferred -> Unit
-                        }
-                    }
-                    firstSettings.reasoning?.let { chat.reasoningSet(initialHandle, it); _reasoningEffort.value = it }
-                    if (pendingFirstTurnSettings === firstSettings) pendingFirstTurnSettings = null
+                val selected = firstSettings?.model
+                val source = firstSettings?.provider
+                // The one-shot open gate can still hold the old handle after a reconnect or
+                // an explicit model switch. Bind a retry to the current socket before verifying.
+                val initialHandle = if (selected == null) openedHandle else {
+                    expectedKey?.let { runtimeStore.runtimes.value[it]?.liveHandle }
+                        ?.takeIf { !sessionReclaimed && modelHandleBinding == (it to chat.connectionGeneration) }
+                        ?: resumeForSendWithDeadline(expectedStoredId, expectedProfile)
                 }
+                val generation = chat.connectionGeneration
+                val target = ModelTarget(generation, storedSessionId, initialHandle, expectedProfile)
+                fun sameRuntime() = chat.connectionGeneration == generation && owner?.isCurrent() != false &&
+                    runtimeKey == expectedKey && storedSessionId == target.stored &&
+                    modelHandleBinding == (initialHandle to generation) &&
+                    expectedKey?.let { runtimeStore.runtimes.value[it]?.liveHandle } == initialHandle
+                if (selected != null) {
+                    firstGeneration = generation
+                    if (source.isNullOrBlank() || !sameRuntime()) throw UnverifiedModel()
+                    verifyFirstModel(chat.liveModels, target, source, selected, ::sameRuntime,
+                        switch = { chat.switchSessionModel(target.handle, source, selected, false) },
+                        confirm = {
+                            if (localDraft) runtimeStore.deferModelQuestion(messageId)
+                            else _modelSheet.value = ModelSheetUi(confirmation = ModelConfirmation(source, selected, false))
+                        },
+                    )
+                    displayedRuntime = target
+                    _currentModel.value = selected
+                    _currentProvider.value = source
+                    _explicitSessionOverride.value = true
+                }
+                firstSettings?.reasoning?.let { chat.reasoningSet(initialHandle, it); _reasoningEffort.value = it }
                 val currentHandle = runtimeKey
                     ?.let { runtimeStore.runtimes.value[it]?.liveHandle }
                     ?.takeIf { it.isNotBlank() }
@@ -2603,6 +2683,12 @@ class ChatViewModel @Inject constructor(
                 val sendContext = currentCoroutineContext()
                 submitTurnWithRecovery(
                     initialHandle = currentHandle,
+                    verifyHandle = { handle ->
+                        if (selected != null && (handle != initialHandle || !sameRuntime() ||
+                                chat.liveModels.current(target)?.matches(selected, source.orEmpty()) != true)) {
+                            throw UnverifiedModel()
+                        }
+                    },
                     storedId = storedSessionId,
                     profile = expectedProfile,
                     text = text,
@@ -2662,7 +2748,9 @@ class ChatViewModel @Inject constructor(
                         stage = "prompt_prepare",
                     )
                     if (route == null || manager?.session?.value?.accountId == route.accountId) {
-                        rememberUnsent(messageId, FailedSend(text, atts, error), expectedToken)
+                        withContext(kotlinx.coroutines.NonCancellable) {
+                            rememberUnsent(messageId, FailedSend(text, atts, error, firstSettings), expectedToken)?.join()
+                        }
                     }
                     val cancelledKey = runtimeStore.runtimes.value.entries
                         .firstOrNull { (_, runtime) -> runtime.chat.messages.any { it.id == messageId } }?.key
@@ -2745,6 +2833,7 @@ class ChatViewModel @Inject constructor(
                 } == true
                 val error = com.hermes.client.data.error.AppError(
                     when {
+                        e is UnverifiedModel -> com.hermes.client.data.error.AppErrorCode.FIRST_MODEL_UNVERIFIED
                         serverUploadLimit -> com.hermes.client.data.error.AppErrorCode.UPLOAD_SERVER_LIMIT
                         uploadBusy -> com.hermes.client.data.error.AppErrorCode.UPLOAD_BUSY
                         gone -> com.hermes.client.data.error.AppErrorCode.SESSION_NOT_FOUND
@@ -2770,7 +2859,8 @@ class ChatViewModel @Inject constructor(
                     "session",
                     "send($expectedStoredId) failed: ${rpcCode?.let { "$it " } ?: ""}${e.message}",
                 )
-                rememberUnsent(messageId, FailedSend(text, atts, error))
+                // The next screen waits for activeSend, not this detached writer's private job.
+                rememberUnsent(messageId, FailedSend(text, atts, error, firstSettings), expectedToken)?.join()
                 updateSentImages(messageId) { images ->
                     images.map { image ->
                         if (image.state == com.hermes.client.domain.ImageTransferState.UPLOADING) {
@@ -2829,6 +2919,7 @@ class ChatViewModel @Inject constructor(
 
     private suspend fun submitTurnWithRecovery(
         initialHandle: String,
+        verifyHandle: (String) -> Unit,
         storedId: String,
         profile: String?,
         text: String,
@@ -2845,14 +2936,22 @@ class ChatViewModel @Inject constructor(
                 error is com.hermes.client.data.network.GatewayRequestNotSentException ||
                 error is com.hermes.client.data.network.GatewayReadinessTimeoutException) onSubmitRejected()
         }
-        suspend fun submitAttempt(action: suspend () -> Unit) {
+        suspend fun submitAttempt(handle: String, action: suspend () -> Unit) {
+            verifyHandle(handle)
             onSubmitStarted()
+            try {
+                verifyHandle(handle)
+            } catch (error: UnverifiedModel) {
+                onSubmitRejected()
+                throw error
+            }
             try { action() } catch (error: GatewayRpcException) {
                 recordRefusal(error)
                 throw error
             }
         }
         suspend fun submitOn(handle: String) {
+            verifyHandle(handle)
             com.hermes.client.data.diagnostics.DebugLog.log(
                 "session",
                 "submit stored=$storedId handle=$handle chars=${text.length} attachments=${attachments.size}",
@@ -2912,7 +3011,7 @@ class ChatViewModel @Inject constructor(
                 }
             }
             if (isSlash) {
-                submitAttempt {
+                submitAttempt(handle) {
                     val output = chat.slashExec(handle, text.trim())
                     output?.takeIf { it.isNotBlank() }?.let(::appendSystem)
                 }
@@ -2925,7 +3024,7 @@ class ChatViewModel @Inject constructor(
                         append(ref)
                     }
                 }
-                submitAttempt { chat.submit(handle, submittedText) }
+                submitAttempt(handle) { chat.submit(handle, submittedText) }
             }
             onAcknowledged()
             // A refusal or lost acknowledgement must leave the journal's original files intact.
@@ -3014,7 +3113,12 @@ class ChatViewModel @Inject constructor(
                 .filterNotNull()
                 .collect { runtime ->
                     _state.value = runtime.chat
-                    runtime.liveHandle?.takeIf { it.isNotBlank() }?.let { sessionId = it }
+                    runtime.liveHandle?.takeIf { it.isNotBlank() }?.let {
+                        if (sessionId != it || displayedRuntime?.generation != chat.connectionGeneration) {
+                            sessionId = it
+                            applyLiveModel(key)
+                        }
+                    }
                 }
         }
     }
@@ -3034,6 +3138,7 @@ class ChatViewModel @Inject constructor(
         sessionId = handle
         sessionReclaimed = false
         runtimeStore.bindLiveHandle(key, handle)
+        applyLiveModel(key)
         // Optional lease inspection must not hold the live-handle gate or resume mutex hostage.
         viewModelScope.launch { refreshSessionAccess(storedId, profile, handle) }
         com.hermes.client.data.diagnostics.DebugLog.log(
@@ -3406,9 +3511,6 @@ class ChatViewModel @Inject constructor(
                         }
                         return@onSuccess
                     }
-                    if (confirmed && result !is ModelSwitchResult.ConfirmationRequired) {
-                        pendingFirstTurnSettings = pendingFirstTurnSettings?.copy(model = null, provider = null)
-                    }
                     when (result) {
                         ModelSwitchResult.ConfirmationRequired -> {
                             com.hermes.client.data.diagnostics.DebugLog.log(
@@ -3425,14 +3527,35 @@ class ChatViewModel @Inject constructor(
                             _modelSheet.value = ModelSheetUi(notice = ModelSheetNotice.DEFERRED)
                         }
                         is ModelSwitchResult.Applied -> {
+                            displayedRuntime = ModelTarget(chat.connectionGeneration, storedSessionId, sessionId, currentProfile)
+                            manualRetryModel = provider to result.model
+                            val token = unsentToken
+                            var journalError: com.hermes.client.data.error.AppError? = null
+                            if (token != null && route != null) {
+                                // Withdrawn turns live in the editor, not failedSends. Order this
+                                // write with editor snapshots even while disk restoration is pending.
+                                writeUnsent {
+                                    try {
+                                        unsentStore.updateFirstModel(token, route.accountId, provider, result.model)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        journalError = com.hermes.client.data.error.AppError(
+                                            com.hermes.client.data.error.AppErrorCode.MESSAGE_JOURNAL_FAILED, retryable = true,
+                                        )
+                                    }
+                                }.join()
+                                if (!stillCurrent()) return@onSuccess
+                            }
                             _currentModel.value = result.model
                             _currentProvider.value = provider
                             _explicitSessionOverride.value = !restoreDefault
                             _modelSheet.value = ModelSheetUi(
+                                error = journalError,
                                 notice = if (result.warning != null) ModelSheetNotice.WARNING else null,
                             )
                             applyReasoningPresetFor(provider, result.model)
-                            if (result.warning == null) onDone()
+                            if (result.warning == null && journalError == null) onDone()
                             com.hermes.client.data.diagnostics.DebugLog.log(
                                 "model", "switch applied in UI after ${(System.nanoTime() - startedAt) / 1_000_000}ms",
                             )

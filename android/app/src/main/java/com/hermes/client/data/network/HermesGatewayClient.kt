@@ -207,8 +207,9 @@ open class HermesGatewayClient(
     // race a manual reconnectNow() into two live sockets.
     private val generation = AtomicInteger(0)
     private val recentCreateCalls = LinkedHashMap<Long, Pair<Int, String>>()
-    /** Only the first unanswered RPC on a socket may replace that socket. */
+    internal val liveModels = LiveSessionModels()
     internal val connectionGeneration: Int get() = generation.get()
+    /** Only the first unanswered RPC on a socket may replace that socket. */
     private val recoveredTimeoutGeneration = AtomicInteger(-1)
 
     init {
@@ -676,6 +677,10 @@ open class HermesGatewayClient(
                         // frame may already be a resume answer that needs to know.
                         if (call?.method == ServerRequests.CAPABILITIES_METHOD) serverRequestsState = "advertised"
                         if (call?.method == ServerRequests.RESUME_METHOD) {
+                            val result = msg.result as? JsonObject
+                            val info = result?.get("info") as? JsonObject
+                            val handle = (result?.get("session_id") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                            if (info != null) liveModels.accept(gen, handle, info)
                             onResumeAnswered(webSocket, msg.result, resumeWindows.remove(msg.id).orEmpty())
                         }
                         call?.deferred?.complete(msg.result)
@@ -722,6 +727,9 @@ open class HermesGatewayClient(
                         // tool calls, and lifecycle around a failure like "message not found".
                         if (msg.event.type !in STREAMING_DELTAS) {
                             DebugLog.log("ws", "event ${msg.event.type} session=${msg.event.sessionId ?: "-"}")
+                        }
+                        if (msg.event.type == "session.info") {
+                            liveModels.accept(gen, msg.event.runtimeHandle, msg.event.payload)
                         }
                         if (eventQueue.trySend(msg.event).isFailure) {
                             DebugLog.log("ws", "event queue overflow; reconnecting for history resync")

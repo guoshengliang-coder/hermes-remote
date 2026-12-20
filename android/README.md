@@ -1,3 +1,5 @@
+HG-279 filters chat downloads locally by login and Mac. HG-280 waits for the live runtime to confirm a manually selected first-turn model and provider. Unverified sends remain recoverable (HR-MODEL-005). See `../docs/ANDROID_SMOKE.md`.
+
 HG-278 recovers rejected account access credentials before asking for sign-in and restores a reachable cloud-default Mac after login. The Gateway, Web and Desktop wire contract is unchanged. See `../docs/ANDROID_SMOKE.md` for device checks.
 
 Android new-chat default models are prefetched for the selected Mac and role. First-turn acknowledgements settle local recovery before navigation restores messages, and model switching can recover a stale session handle after an explicit refusal. See the HG-273 to HG-275 device cases in `../docs/ANDROID_SMOKE.md`.

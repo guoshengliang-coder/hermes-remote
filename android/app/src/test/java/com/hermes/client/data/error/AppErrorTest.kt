@@ -9,6 +9,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppErrorTest {
+    @Test fun firstModelVerificationFailureHasStableBilingualRetryableRedactedContract() {
+        val error = AppError(AppErrorCode.FIRST_MODEL_UNVERIFIED, retryable = true,
+            technicalCause = "token=private Authorization: Bearer secret", stage = "prompt_submit")
+        assertEquals("HR-MODEL-005", error.code.value)
+        assertEquals(error.code, AppErrorCode.fromValue(error.code.value))
+        assertEquals("未能确认所选模型，消息未发送。请核对模型后重试。", error.localizedSummary(AppLanguage.ZH))
+        assertEquals("Selected model not verified. Message not sent. Check the model and retry.", error.localizedSummary(AppLanguage.EN))
+        for (language in AppLanguage.entries) assertTrue(error.localizedMessage(language).contains(error.code.value))
+        assertTrue(error.retryable)
+        assertFalse(error.sanitizedDiagnostic().contains("private"))
+        assertFalse(error.sanitizedDiagnostic().contains("secret"))
+    }
     @Test fun defaultModelReadFailureHasStableBilingualRetryableRedactedContract() {
         val error = AppError(AppErrorCode.MODEL_DEFAULT_READ_FAILED, retryable = true,
             technicalCause = "token=private Authorization: Bearer secret", stage = "new_chat_default_model")
