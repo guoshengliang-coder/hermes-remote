@@ -1,5 +1,6 @@
 package com.hermes.client.ui.chat
 
+import kotlinx.coroutines.async
 import app.cash.turbine.test
 import com.hermes.client.data.network.ConnectionState
 import com.hermes.client.MainDispatcherRule
@@ -471,6 +472,64 @@ class ChatViewModelTest {
             coVerify(exactly = 1) { chatRepo.submit("s1-live", "请按批注修改\n@file:/tmp/uploaded") }
             events.emit(event("message.complete", "s1-live", "done")); runCurrent()
         } finally { feedback.delete() }
+    }
+
+    @Test fun fileOwnerSharesFailedRefreshWithInboxWithoutCrashingChat() = runUnsentComposerTest {
+        val store = mockk<com.hermes.client.data.auth.AccountSessionStore>(relaxed = true)
+        every { store.loadAccountSession() } returns com.hermes.client.data.auth.AccountSession(
+            baseUrl = "https://relay.example", accountId = "a", installationId = "phone",
+            installationDisplayName = "Pixel", accessToken = "fixture", accessExpiresAt = "2000-01-01T00:00:00Z",
+            refreshToken = "fixture", refreshExpiresAt = "2099-01-01T00:00:00Z", selectedDeviceId = "mac",
+        )
+        val api = mockk<com.hermes.client.data.network.AccountApi>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { api.refresh(any(), any(), any(), any()) } coAnswers {
+            release.await()
+            throw java.net.SocketTimeoutException()
+        }
+        val manager = com.hermes.client.data.auth.AccountSessionManager(store, api)
+        val rest = com.hermes.client.data.network.HermesRestApi(
+            okhttp3.OkHttpClient(), kotlinx.serialization.json.Json, manager,
+        )
+        val downloads = mockk<com.hermes.client.data.downloads.ArtifactDownloadManager>()
+        coEvery { downloads.owner(any()) } coAnswers { rest.artifactOwnerKey(firstArg()) }
+        val vm = buildVm(accountSessions = manager, artifactDownloads = downloads)
+        val inbox = async { runCatching { manager.accountControlConnection() } }
+        runCurrent()
+        vm.open("s1", requestedDeviceId = "mac")
+        val owner = async { vm.fileDownloadOwner() }
+        runCurrent()
+        release.complete(Unit)
+        assertTrue(inbox.await().exceptionOrNull() is java.net.SocketTimeoutException)
+        assertNull(owner.await())
+        coVerify(exactly = 1) { api.refresh(any(), any(), any(), any()) }
+        assertEquals("a", manager.session.value?.accountId)
+        assertEquals(0, vm.downloadRecovery.value)
+        coEvery { api.refresh(any(), any(), any(), any()) } returns
+            com.hermes.client.data.network.AccountTokensDto(
+                "rotated", "2099-01-01T00:00:00Z", "renewed", "2099-02-01T00:00:00Z",
+            )
+        manager.accountControlConnection()
+        runCurrent()
+        assertEquals(1, vm.downloadRecovery.value)
+        assertEquals("account:https://relay.example#a#phone#mac", vm.fileDownloadOwner())
+    }
+
+    @Test fun fileOwnerTimeoutDuringOpenIsOptionalAndCanRecover() = runUnsentComposerTest {
+        val downloads = mockk<com.hermes.client.data.downloads.ArtifactDownloadManager>()
+        coEvery { downloads.owner(any()) } throws java.net.SocketTimeoutException()
+        val vm = buildVm(artifactDownloads = downloads)
+        vm.open("s1")
+        assertNull(vm.fileDownloadOwner())
+        coEvery { downloads.owner(any()) } throws kotlinx.serialization.SerializationException("bad response")
+        assertNull(vm.fileDownloadOwner())
+        coEvery { downloads.owner(any()) } returns "owner-a"
+        assertEquals("owner-a", vm.fileDownloadOwner())
+        coEvery { downloads.owner(any()) } throws kotlinx.coroutines.CancellationException()
+        try {
+            vm.fileDownloadOwner()
+            org.junit.Assert.fail("cancellation must propagate")
+        } catch (_: kotlinx.coroutines.CancellationException) { }
     }
 
     @Test fun small_legacy_video_retains_full_download_fallback_and_owner_scoped_position() = runUnsentComposerTest {

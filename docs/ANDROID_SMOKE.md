@@ -1254,3 +1254,27 @@ it until the app returns to the foreground.
 
 On Android 14 and during a normal short background run on Android 15+, confirm
 live monitoring, completion notifications and return to chat still work.
+
+## HG-282 and HG-281 — overnight service cutoff and weak-network chat entry
+
+On a disposable API 35+ emulator, save the current activity_manager
+`data_sync_fgs_timeout_duration`, temporarily set it to 6000 ms, then run
+`GatewayTimeoutDeviceTest` with instrumentation argument `shortQuota=true`.
+Restore the original setting (delete the override if previously unset) even on failure.
+Confirm ActivityManager logged the dataSync timeout followed by a stop for
+GatewayConnectionService, the process survived, and another start was refused.
+This exercises the real callback separately from the five-hour alarm.
+
+On each available vendor phone, especially HONOR PNM-AN10, leave an active chat
+backgrounded with the screen off overnight. Check the elapsed wakeup is armed once,
+the service card disappears, session cards remain and periodic inbox sync can take over.
+Compare service and system logs on wake. Record any OEM deferral. Repeat with a
+foreground return before the deadline and a new run. The old alarm must not stop it.
+Repeat the short run, tile and power-saving checks above.
+
+With a synthetic account due for refresh, interrupt the network during reconnect and
+open an existing chat while the inbox is also refreshing. Cached content and Back
+must work. No unverified download task should appear. Restore connectivity and
+check progress returns for the matching Mac only. Repeat while changing account,
+changing Mac, leaving the screen and revoking the login. Check that no stale task
+appears, transfers still require authorization and no prompt is resubmitted.

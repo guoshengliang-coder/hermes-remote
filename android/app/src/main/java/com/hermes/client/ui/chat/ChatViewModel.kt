@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.SharingStarted
@@ -592,7 +593,43 @@ class ChatViewModel @Inject constructor(
         fileRepository.previewDocument(path, currentDeviceId, INLINE_PREVIEW_MAX_BYTES)
 
     val fileDownloads get() = artifactDownloads?.tasks ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList<com.hermes.client.data.downloads.ArtifactDownloadTask>())
-    suspend fun fileDownloadOwner() = artifactDownloads?.owner(currentDeviceId)
+    private fun downloadScope(account: com.hermes.client.data.auth.AccountSession?) = account?.let {
+        com.hermes.client.ui.workspace.workspaceSessionKey(listOf(
+            it.baseUrl, it.accountId, it.installationId, it.modelSyncGeneration, it.selectedDeviceId,
+        ))
+    }
+
+    val downloadLogin = accountSessions?.session?.map(::downloadScope)
+        ?.distinctUntilChanged() ?: kotlinx.coroutines.flow.flowOf(null)
+
+    // A successful HTTP refresh can restore access without a WebSocket transition.
+    // Ignore the start of rotation so the observer never cancels its own refresh.
+    val downloadRecovery = accountSessions?.session?.map { it?.pendingRefreshIdempotencyKey != null }
+        ?.distinctUntilChanged()?.drop(1)?.filter { !it }
+        ?.runningFold(0) { count, _ -> count + 1 }
+        ?.stateIn(viewModelScope, SharingStarted.Eagerly, 0) ?: MutableStateFlow(0)
+
+    // This optional lookup can join a credential refresh started by another request.
+    // Actual transfers still require the original, throwing owner check.
+    suspend fun fileDownloadOwner(): String? {
+        val login = downloadScope(accountSessions?.session?.value)
+        val device = currentDeviceId
+        val owner = try {
+            artifactDownloads?.owner(device)
+        } catch (_: java.io.IOException) {
+            null
+        } catch (_: com.hermes.client.data.network.AccountApiException) {
+            null
+        } catch (_: HermesApiException) {
+            null
+        } catch (_: kotlinx.serialization.SerializationException) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        return owner.takeIf {
+            device == currentDeviceId && login == downloadScope(accountSessions?.session?.value)
+        }
+    }
     fun completedDownload(task: com.hermes.client.data.downloads.ArtifactDownloadTask) = artifactDownloads?.completedFile(task)
     fun pauseFileDownload(id: String) { artifactDownloads?.pause(id) }
     fun cancelFileDownload(id: String) { artifactDownloads?.cancel(id) }

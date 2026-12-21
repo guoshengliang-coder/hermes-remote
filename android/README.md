@@ -1,3 +1,8 @@
+HG-282 adds a one-shot inexact wakeup to the Android 15+ five-hour gateway
+service cutoff. Delivery may be deferred, so local checks and system callbacks remain.
+HG-281 keeps chat usable if download ownership lookup times out and retries missing
+ownership on reconnect. See `../docs/ANDROID_SMOKE.md` for device checks.
+
 HG-278 recovers rejected account access credentials before asking for sign-in and restores a reachable cloud-default Mac after login. The Gateway, Web and Desktop wire contract is unchanged. See `../docs/ANDROID_SMOKE.md` for device checks.
 
 Android new-chat default models are prefetched for the selected Mac and role. First-turn acknowledgements settle local recovery before navigation restores messages, and model switching can recover a stale session handle after an explicit refusal. See the HG-273 to HG-275 device cases in `../docs/ANDROID_SMOKE.md`.
