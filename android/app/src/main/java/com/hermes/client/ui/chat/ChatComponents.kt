@@ -1647,6 +1647,8 @@ internal fun failedSendLabel(
     code: com.hermes.client.data.error.AppErrorCode,
     language: AppLanguage,
 ): String = when (code) {
+    com.hermes.client.data.error.AppErrorCode.FIRST_MODEL_UNVERIFIED ->
+        localized(language, "模型未确认 · 核对后点按重试", "Model unverified · Check and tap to retry")
     com.hermes.client.data.error.AppErrorCode.SESSION_NOT_FOUND ->
         localized(language, "会话不存在或已被删除", "This conversation no longer exists")
     com.hermes.client.data.error.AppErrorCode.UNSENT_ATTACHMENTS_LOST ->

@@ -134,6 +134,7 @@ class ChatRepository(private val client: HermesGatewayClient) {
      */
     private val clientSource = "hermes_remote"
 
+    internal val liveModels get() = client.liveModels
     internal val connectionGeneration: Int get() = client.connectionGeneration
 
     val events: SharedFlow<ServerEvent> get() = client.events
@@ -228,8 +229,8 @@ class ChatRepository(private val client: HermesGatewayClient) {
         val result = client.call("session.resume", buildJsonObject {
             put("session_id", sessionId)
             put("source", clientSource)
-            // The app reads history through the chunked REST endpoint and takes nothing but the live
-            // handle (and `open_requests`) from this answer, so it asks for no transcript at all.
+            // The app reads history through the chunked REST endpoint and reads the live
+            // handle, optional model information and `open_requests` from this answer, so it asks for no transcript at all.
             // A transcript here repeats every historical base64 image and can exceed the relay
             // frame before the handle reaches us (HG-65/HG-69). `omit_messages` is upstream's own
             // flag for exactly this (Desktop sends it) and means the same in f159e581 and 17b5df02;

@@ -580,6 +580,7 @@ No error IDs, wire payloads or Android/Web/Cloud behavior change.
 | `HR-MODEL-002` | Instance identity or field revision conflict | 模型偏好已在其他客户端更新，请刷新后重新选择。 | Model preferences changed on another client. Refresh and choose again. | No |
 | `HR-MODEL-003` | Only the device owner may mutate instance preferences | 共享访客不能修改设备主人的模型偏好。 | Shared guests can’t change the device owner’s model preferences. | No |
 | `HR-MODEL-004` | Android new-chat profile default model could not be read or was missing/invalid. Retry the read in the model picker; never guess a model or change the Mac default. | 无法读取当前角色的默认模型，请重试。 | Couldn't read this role's default model. Retry. | Yes |
+| `HR-MODEL-005` | Explicit first-turn model could not be verified before submission | 未能确认所选模型，消息未发送。请核对模型后重试。 | Selected model not verified. Message not sent. Check the model and retry. | Yes, manual only |
 
 001 covers transport/storage/protocol failures, 002 covers field CAS or instance identity conflicts, 003 is the Gateway-enforced owner-only mutation boundary. Diagnostics never include preference payloads or credentials. A 404/405 capability absence uses an explicit legacy-mode notice, not a sync-success claim.
 
