@@ -80,7 +80,7 @@ try {
   const conditions = [
     prerequisite('main', Boolean(base) && planned.every(entry => entry.git), ['base', 'heads'], 'Live main and the exact batch PR heads match'),
     prerequisite('installation_integrity', tools?.verified === true, ['tools'], 'Repository-native release tools must match the reviewed main Git objects'),
-    prerequisite('required_capability', capability, ['tools', 'capabilities'], 'Verify GitHub gates and checkout-native v2 coverage with official Android and Web publishers'),
+    prerequisite('required_capability', capability, ['tools', 'capabilities'], 'Verify GitHub gates and checkout-native v2 coverage with official Android, Desktop internal and Web publishers'),
     { ...prerequisite('authorization', tools?.verified === true, ['scope', 'tools', 'capabilities'], 'Repository-native tools require no machine-wide install'),
       ...(tools?.verified ? { state: 'not_required', authorizationRef: `Verified repository-native entry and file inventory at ${base}` } : {}) },
     prerequisite('scope', scopeCheck?.matches === true, ['scope', 'candidates'], 'Frozen publication candidates and exclusions match the complete fresh candidate snapshot'),

@@ -91,3 +91,28 @@ test('accepts only a verified post-merge successor of a frozen selection', () =>
     assert.equal(comparePublicationScope(batch, snapshot, mismatched).matches, false);
   }
 });
+
+test('standalone successor requires exact frozen delivery, PR, revision and merge evidence', () => {
+  const url = repository + '/pull/801';
+  const completion = { kind: 'github', url };
+  const candidate = { ...delivery, completion, pullRequestUrl: url };
+  const row = { ...candidate, identity: 'selection:' + deliveryId, selected: true };
+  const commit = 'c'.repeat(40);
+  const batch = { id: 'batch', deliveries: [deliveryId], selection: [{ id: deliveryId, revision }],
+    entries: [{ id: deliveryId, executionHead: head, requiredArtifacts: ['web'], itemKeys: [], pullRequestUrl: url }],
+    publicationScope: { candidates: [row], exclusions: [], blockers: [] },
+    results: { [deliveryId]: { status: 'merged', head, commit } } };
+  const transition = { deliveryId, revision, head, commit, fromIdentity: row.identity, toIdentity: 'delivery:' + deliveryId };
+  const matches = (changes = {}, transitions = [transition]) => comparePublicationScope(batch,
+    { candidates: [{ ...candidate, ...changes }], noReleaseItems: [], noReleaseDeliveries: [] },
+    { batchId: batch.id, publicationIdentity: { unchanged: true, transitions } }).matches;
+  assert.equal(matches(), true);
+  for (const changes of [{ expectedRevision: 'd'.repeat(64) }, { requiredArtifacts: ['macosApp'] },
+    { pullRequestUrl: url + '0' }, { itemKey: 'HG-284' }]) assert.equal(matches(changes), false);
+  for (const changes of [{ head: commit }, { commit: head }, { revision: head }, { deliveryId: 'other' }])
+    assert.equal(matches({}, [{ ...transition, ...changes }]), false);
+  assert.equal(matches({}, [transition, transition]), false);
+  assert.equal(matches({}, []), false);
+  assert.equal(comparePublicationScope(batch, { candidates: [], noReleaseItems: [], noReleaseDeliveries: [] },
+    { batchId: batch.id, publicationIdentity: { unchanged: true, transitions: [] } }).matches, false);
+});

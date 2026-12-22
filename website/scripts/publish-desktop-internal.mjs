@@ -52,7 +52,7 @@ try {
   const { values } = parseArgs({ options: {
     receipt: { type: 'string' }, dmg: { type: 'string' }, 'notes-file': { type: 'string' }, 'evidence-dir': { type: 'string' },
     'ssh-target': { type: 'string' }, architecture: { type: 'string', default: 'arm64' },
-    compatibility: { type: 'string' },
+    compatibility: { type: 'string' }, 'verify-only': { type: 'boolean' }, 'expected-sha256': { type: 'string' },
     'minimum-macos': { type: 'string', default: '14.0' }, help: { type: 'boolean' },
   } });
   if (values.help) {
@@ -64,6 +64,10 @@ try {
     const receipt = JSON.parse(await readFile(values.receipt, 'utf8'));
     const index = await prepareInternalDmg({ receipt, dmg: values.dmg, notes: JSON.parse(await readFile(values['notes-file'], 'utf8')),
       architecture: values.architecture, minimumMacOS: values['minimum-macos'] });
+    if (values['expected-sha256'] !== undefined &&
+        (index.sha256 !== values['expected-sha256'] || receipt.stage !== 'internal-test-package-verified')) {
+      throw new Error('package changed');
+    }
     async function sourceGate() {
       await execute('git', ['fetch', 'origin', 'main']);
       const { stdout: status } = await execute('git', ['status', '--porcelain']);
@@ -83,6 +87,10 @@ try {
       const legacy = receipt.stage !== 'internal-test-package-verified' && /^0\.2\.(?:[0-9]|[1-4][0-9]|5[0-2])$/.test(index.appVersion);
       await verifyBundle(values.dmg, index, values.compatibility, legacy);
     } finally { await rm(verificationRoot, { recursive: true }); }
+    if (values['verify-only']) {
+      console.log('DESKTOP_INTERNAL_VERIFICATION_OK');
+      process.exit(0);
+    }
     await mkdir(values['evidence-dir'], { mode: 0o700 });
     await writeFile(join(values['evidence-dir'], 'candidate-index.json'), `${JSON.stringify(index)}\n`, { flag: 'wx', mode: 0o600 });
     const run = randomUUID();
