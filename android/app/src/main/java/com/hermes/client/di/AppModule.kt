@@ -35,6 +35,11 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -260,13 +265,20 @@ object AppModule {
         json: Json,
         accountSessions: AccountSessionManager,
         routedRestRecoverySignal: RoutedRestRecoverySignal,
+        scope: CoroutineScope,
     ): HermesRestApi = HermesRestApi(
         okHttp = okHttp,
         accountOkHttp = accountOkHttp,
         json = json,
         accountSessionManager = accountSessions,
         routedRestRecoverySignal = routedRestRecoverySignal,
-    )
+    ).also { api ->
+        // Do not open encrypted storage just to observe logout during application startup.
+        accountSessions.transportRouteEpoch.map {
+            accountSessions.accountDataEpoch() to accountSessions.routingContext()
+        }
+            .distinctUntilChanged().drop(1).onEach { api.clearSessionPages() }.launchIn(scope)
+    }
 
     @Provides
     @Singleton

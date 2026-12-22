@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { WebSocket } from "ws";
-import { MAX_PHONE_UPLOAD_BYTES, PHONE_UPLOAD_CHUNK_BYTES, PROTOCOL_VERSION, type WireMessage } from "@hermes-remote/protocol";
+import { sessionTag, MAX_PHONE_UPLOAD_BYTES, PHONE_UPLOAD_CHUNK_BYTES, PROTOCOL_VERSION, type WireMessage } from "@hermes-remote/protocol";
 import { silentGatewayLogger, type GatewayLogger } from "./gateway-log.js";
 import {
   readRequestBody,
@@ -37,6 +37,7 @@ interface PendingHttp {
   path: string;
   device: string;
   upload: boolean;
+  sessionValidation?: boolean;
   responseHeaders(headers: Record<string, string>): Record<string, string>;
 }
 
@@ -71,6 +72,7 @@ export class HttpTunnelBroker {
     responseHeaders: (headers: Record<string, string>) => Record<string, string> = (headers) => headers,
     /** A body the caller already read (and checked); otherwise it is read here. */
     preReadBody?: Buffer,
+    sessionValidation = true,
   ): Promise<void> {
     const upload = request.method === "POST" && url.pathname === "/api/files/upload";
     if (this.pending.size >= this.maxPendingRequests) {
@@ -105,6 +107,11 @@ export class HttpTunnelBroker {
       }
     }
 
+    const headers = selectRequestHeaders(request);
+    const method = request.method ?? "GET";
+    const path = url.pathname + url.search;
+    const validator = sessionTag(method, path, request.headers["if-none-match"]);
+    if (sessionValidation && validator) headers["if-none-match"] = validator;
     const id = randomUUID();
     const timer = setTimeout(() => this.expire(id), this.requestTimeoutMs);
     this.pending.set(id, {
@@ -122,6 +129,7 @@ export class HttpTunnelBroker {
       path: `${url.pathname}${url.search}`,
       device: connector.deviceId,
       upload: false,
+      sessionValidation,
       responseHeaders,
     });
     request.on("aborted", () => this.abort(id));
@@ -134,7 +142,7 @@ export class HttpTunnelBroker {
       targetDeviceId: connector.deviceId,
       method: request.method ?? "GET",
       path: `${url.pathname}${url.search}`,
-      headers: selectRequestHeaders(request),
+      headers,
       bodyBase64: body.length > 0 ? body.toString("base64") : undefined,
     });
   }
@@ -319,7 +327,7 @@ export class HttpTunnelBroker {
       this.logOutcome(pending, "response");
       pending.response.writeHead(
         message.status,
-        pending.responseHeaders(selectResponseHeaders(message.headers)),
+        pending.responseHeaders(tunnelHeaders(pending, message.headers)),
       );
       pending.response.end(body);
       return true;
@@ -334,7 +342,7 @@ export class HttpTunnelBroker {
       this.refreshTimeout(message.requestId, pending);
       pending.response.writeHead(
         message.status,
-        pending.responseHeaders(selectResponseHeaders(message.headers)),
+        pending.responseHeaders(tunnelHeaders(pending, message.headers)),
       );
       return true;
     }
@@ -474,4 +482,11 @@ export class HttpTunnelBroker {
 
 function markFirstByte(pending: PendingHttp): void {
   pending.ttfbMs ??= Date.now() - pending.startedAt;
+}
+
+function tunnelHeaders(pending: PendingHttp, raw: Record<string, string>) {
+  const headers = selectResponseHeaders(raw);
+  const tag = sessionTag(pending.method, pending.path, raw.etag);
+  if (pending.sessionValidation && tag && (pending.status === 200 || pending.status === 304)) headers.etag = tag;
+  return headers;
 }

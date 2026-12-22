@@ -357,3 +357,16 @@ fun TopProgressLine(modifier: Modifier = Modifier) {
         )
     }
 }
+
+/** A request alone never reveals progress. Drop the timer on completion or navigation. */
+@Composable
+internal fun showSessionUpdate(owner: Any?, confirmed: Boolean): Boolean {
+    var visible by remember(owner, confirmed) { mutableStateOf(false) }
+    LaunchedEffect(owner, confirmed) {
+        if (confirmed) {
+            delay(Motion.RevealDelay.toLong())
+            visible = true
+        }
+    }
+    return visible
+}

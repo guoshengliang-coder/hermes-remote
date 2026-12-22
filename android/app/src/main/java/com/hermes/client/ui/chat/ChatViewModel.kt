@@ -218,6 +218,10 @@ class ChatViewModel @Inject constructor(
     private val _attachingSessions = MutableStateFlow(0)
     val attachingSessions: StateFlow<Int> = _attachingSessions.asStateFlow()
 
+    private var historyGeneration = 0L
+    private val _historyChanged = MutableStateFlow(false)
+    val historyChanged = _historyChanged.asStateFlow()
+
     /**
      * The older-page load at the top of the transcript (HG-104): the chat opens on the newest page
      * only, and scrolling to the top asks for the one before it. [OlderHistoryUiState.error] holds
@@ -1211,6 +1215,8 @@ class ChatViewModel @Inject constructor(
         val cachedHistory = sessions.cachedHistory(id, profile, currentDeviceId)
         sessionReclaimed = false
         sessionKnownEmpty = isNewSession && cachedHistory.isNullOrEmpty()
+        val generation = ++historyGeneration
+        _historyChanged.value = false
         runtimeStore.markHistoryLoading(key, null)
         // Cached transcripts carry image REFERENCES, not files: a row parsed out of history has a
         // remote path and no local one, which the bubble draws as a waiting mark. Neither cache
@@ -1308,7 +1314,12 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             val requestStartedAt = System.currentTimeMillis()
             try {
-                val rawHistory = sessions.history(id, profile, currentDeviceId)
+                val observer = com.hermes.client.data.repository.SessionChangeObserver {
+                    if (generation == historyGeneration && runtimeKey == key) _historyChanged.value = true
+                }
+                val rawHistory = kotlinx.coroutines.withContext(observer) {
+                    sessions.history(id, profile, currentDeviceId)
+                }
                 val organizedHistory = kotlinx.coroutines.withContext(defaultDispatcher) {
                     rawHistory.map { it.organizedForDisplay() }
                 }
@@ -1362,6 +1373,8 @@ class ChatViewModel @Inject constructor(
                         message,
                     )
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 // Keep a cached/live transcript visible if history refresh fails.
                 com.hermes.client.data.diagnostics.DebugLog.log(
@@ -1371,6 +1384,8 @@ class ChatViewModel @Inject constructor(
                     key,
                     com.hermes.client.data.error.historyFailure(e).localizedMessage(appLanguage),
                 )
+            } finally {
+                if (generation == historyGeneration) _historyChanged.value = false
             }
             // A share may have handed off an image; stage it so it shows as a chip and is
             // flushed to the gateway on the next send (rather than attaching immediately).

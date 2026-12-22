@@ -70,6 +70,10 @@ class HermesRestApi(
         val connectorRouted: Boolean,
     )
 
+    private val sessionPages = SessionPages()
+
+    internal fun clearSessionPages() = sessionPages.reset()
+
     private val accountRestOkHttp = (accountOkHttp ?: okHttp).newBuilder()
         .addInterceptor { chain ->
             interceptRest(chain)
@@ -84,7 +88,8 @@ class HermesRestApi(
         val response = chain.proceed(request)
         val context = request.tag(RestRequestContext::class.java)
         val accountRequest = request.header("Authorization")?.startsWith("Bearer ") == true
-        if (accountRequest && context != null && !response.isSuccessful) {
+        val validated = response.code == 304 && request.header("If-None-Match")?.let { it == response.header("ETag") } == true
+        if (accountRequest && context != null && !response.isSuccessful && !validated) {
             val stableCode = runCatching {
                 json.decodeFromString<AccountErrorEnvelopeDto>(
                     response.peekBody(16L * 1_024L).string(),
@@ -94,7 +99,7 @@ class HermesRestApi(
                 accountSessionManager?.handleDeviceRejection(requestLogin, context.deviceId)
             }
         }
-        if (response.isSuccessful && context?.connectorRouted == true && context.originalPath != "/api/status") {
+        if ((response.isSuccessful || validated) && context?.connectorRouted == true && context.originalPath != "/api/status") {
             routedRestRecoverySignal.reportSuccess()
         }
         return response
@@ -172,6 +177,9 @@ class HermesRestApi(
                     "/v2/devices/$device/api/${path.removePrefix("/api/")}"
                 } else path
                 return Request.Builder().url("${account.baseUrl.trimEnd('/')}$routedPath")
+                    .tag(SessionPages.Owner::class.java, SessionPages.Owner(
+                        account.baseUrl, account.accountId, account.login, account.deviceId, account.deviceRouteMode.name,
+                    ))
                     .header("Authorization", "Bearer ${account.bearer}")
                     .tag(RestRequestContext::class.java, RestRequestContext(account.deviceId, path, path.startsWith("/api/")))
                     .tag(AccountRequestLogin::class.java, account.login?.let(::AccountRequestLogin))
@@ -212,14 +220,31 @@ class HermesRestApi(
         deviceIdOverride: String? = null,
         timeoutSeconds: Long = REST_TIMEOUT_SECONDS,
         owner: SendTransportOwner? = null,
+        validation: SessionValidation? = null,
     ): String = withContext(Dispatchers.IO) {
-        val call = restCall(builder(path, deviceIdOverride, owner).get().build())
+        val request = builder(path, deviceIdOverride, owner).get().build()
+        val scope = request.tag(SessionPages.Owner::class.java)
+        val read = if (validation != null && scope != null) sessionPages.begin(scope, path, validation) else null
+        val tag = read?.previous?.tag
+        val conditional = if (tag == null) request else request.newBuilder().header("If-None-Match", tag).build()
+        try {
+            readRaw(conditional, path, timeoutSeconds, read)
+        } catch (failure: HermesApiException) {
+            if (failure.code != 304 || validation == null) throw failure
+            readRaw(request, path, timeoutSeconds, null)
+        }
+    }
+
+    private suspend fun readRaw(
+        request: Request, path: String, timeoutSeconds: Long, read: SessionPages.Read?,
+    ): String {
+        val call = restCall(request)
         // The shared client deliberately has no read timeout because WebSockets are long-lived.
         // A per-call deadline is essential for REST, otherwise a stalled Relay/Connector request
         // leaves a Compose loading screen spinning forever.
         call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
         val startedAt = System.currentTimeMillis()
-        suspendCancellableCoroutine { continuation ->
+        return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, error: IOException) {
@@ -234,7 +259,28 @@ class HermesRestApi(
                     try {
                         val text = response.use { resp ->
                             val elapsed = System.currentTimeMillis() - startedAt
+                            val login = request.tag(AccountRequestLogin::class.java)?.value
+                            fun checkOwner() {
+                                if (login != null && accountSessionManager?.isRequestLoginCurrent(login) == false) {
+                                    throw kotlinx.coroutines.CancellationException("Session owner changed")
+                                }
+                            }
+                            val validator = resp.header("ETag")
+                            val cached = read?.previous
+                            if (resp.code == 304 && cached?.tag != null && cached.tag == validator) {
+                                com.hermes.client.data.diagnostics.DebugLog.log("sync") { "304 headersMs=$elapsed bytes=0" }
+                                checkOwner()
+                                return@use cached.body
+                            }
+                            val tag = if (resp.code == 200) read?.headers(validator) else null
                             val body = resp.body?.string().orEmpty()
+                            if (resp.code == 200 && read != null) {
+                                checkOwner()
+                                read.accept(body, tag)
+                                com.hermes.client.data.diagnostics.DebugLog.log("sync") {
+                                    "200 headersMs=$elapsed totalMs=${System.currentTimeMillis() - startedAt} chars=${body.length}"
+                                }
+                            }
                             if (!resp.isSuccessful) {
                                 val structuredError = runCatching {
                                     json.decodeFromString<AccountErrorEnvelopeDto>(body).error
@@ -396,12 +442,12 @@ class HermesRestApi(
     ): ProfileSessionsDto {
         require(limit in 1..500 && offset >= 0 && minMessages >= 0)
         val exclude = java.net.URLEncoder.encode(excludeSources.sorted().joinToString(","), "UTF-8")
-        return get(buildString {
+        return json.decodeFromString(getRaw(buildString {
             append("/api/profiles/sessions?limit=$limit&offset=$offset&order=recent")
             if (archivedOnly) append("&archived=only")
             if (exclude.isNotEmpty()) append("&exclude_sources=$exclude")
             if (minMessages > 0) append("&min_messages=$minMessages")
-        }, deviceId)
+        }, deviceId, validation = kotlin.coroutines.coroutineContext[SessionValidation]))
     }
 
     suspend fun messages(
@@ -437,7 +483,7 @@ class HermesRestApi(
             if (preview) append("&hr_preview=1")
             append(profileParam(profile))
         },
-        deviceId,
+        deviceId, validation = kotlin.coroutines.coroutineContext[SessionValidation],
     )
 
     suspend fun fullHistoryRow(

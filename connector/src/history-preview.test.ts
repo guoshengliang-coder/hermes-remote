@@ -85,3 +85,16 @@ test("compacted display history keeps its query, server ordering and full-row vi
   assert.ok(requested.every((p) => new URL(p, "http://local").searchParams.get("include_compacted") === "true"));
   assert.ok(requested.every((p) => new URL(p, "http://local").searchParams.get("profile") === "work"));
 });
+
+test("latest preview validates the final representation, including edits with unchanged IDs", async () => {
+  const url = path + "&hr_preview=1";
+  const fetchPage = (content: string) => async () => Response.json({ messages: [{ id: 1, content }] });
+  const first = await historyProjection("GET", url, fetchPage("before"));
+  const tag = first!.headers.get("etag")!;
+  assert.match(tag, /^"hr1-/);
+  const hit = await historyProjection("GET", url, fetchPage("before"), tag);
+  assert.equal(hit!.status, 304);
+  assert.equal(await hit!.text(), "");
+  assert.equal((await historyProjection("GET", url, fetchPage("after"), tag))!.status, 200);
+  assert.equal((await historyProjection("GET", url, async () => new Response(null, { status: 403 }), tag))!.status, 403);
+});

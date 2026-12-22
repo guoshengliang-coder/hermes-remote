@@ -569,6 +569,8 @@ class SessionsViewModel @Inject constructor(
 
     private var displayedScope = roleFilterScope()
     private val _refreshingScopes = MutableStateFlow<Map<String, Int>>(emptyMap())
+    private val _changedScope = MutableStateFlow<String?>(null)
+    val changedScope = _changedScope.asStateFlow()
     val refreshingScopes = _refreshingScopes.asStateFlow()
 
     private suspend fun trackListRefresh(block: suspend () -> Unit) {
@@ -695,7 +697,8 @@ class SessionsViewModel @Inject constructor(
             unauthorized = false,
         )
         try {
-            val list = sessions.listAllProfiles()
+            val observer = com.hermes.client.data.repository.SessionChangeObserver { _changedScope.value = scope }
+            val list = kotlinx.coroutines.withContext(observer) { sessions.listAllProfiles() }
             if (roleFilterScope() != scope) return
             _state.value = _state.value.copy(
                 sessions = list,
@@ -722,6 +725,8 @@ class SessionsViewModel @Inject constructor(
                 loading = false,
                 error = AppError(AppErrorCode.RPC_FAILED, retryable = true, technicalCause = e.message, stage = "sessions_load"),
             )
+        } finally {
+            if (_changedScope.value == scope) _changedScope.value = null
         }
     }
 

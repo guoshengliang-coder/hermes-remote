@@ -148,14 +148,14 @@ fun SessionsScreen(
     val language = LocalAppLanguage.current
     val refreshingScopes by vm.refreshingScopes.collectAsStateWithLifecycle()
     val refreshScope = vm.roleFilterScope()
-    val refreshing = refreshScope in refreshingScopes && viewMode == ViewMode.SESSIONS
-    var showRefreshProgress by remember(refreshScope, refreshing) { mutableStateOf(false) }
-    LaunchedEffect(refreshing, refreshScope) {
-        if (refreshing) {
-            kotlinx.coroutines.delay(com.hermes.client.ui.theme.Motion.RevealDelay.toLong())
-            showRefreshProgress = true
+    val changedScope by vm.changedScope.collectAsStateWithLifecycle()
+    val refreshing = refreshScope in refreshingScopes && changedScope == refreshScope && viewMode == ViewMode.SESSIONS
+    LaunchedEffect(state.error, viewMode) {
+        if (state.sessions.isNotEmpty() && viewMode == ViewMode.SESSIONS) state.error?.let {
+            Toast.makeText(context, it.localizedMessage(language), Toast.LENGTH_LONG).show()
         }
     }
+    val showRefreshProgress = com.hermes.client.ui.components.showSessionUpdate(refreshScope, refreshing)
     val refreshLabel = localized(language, "正在更新会话", "Updating chats")
     // The Chats list always creates in the gateway's launch directory — the default project.
     // Creating INTO a project is the Projects page's job (docs/DESIGN.md §5.3).

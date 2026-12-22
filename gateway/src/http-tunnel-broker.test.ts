@@ -14,7 +14,8 @@ class FakeResponse extends EventEmitter {
   status?: number;
   body = "";
   destroyed = false;
-  writeHead(status: number): this { this.status = status; this.headersSent = true; return this; }
+  headers: Record<string, string> = {};
+  writeHead(status: number, headers = {}): this { this.headers = headers; this.status = status; this.headersSent = true; return this; }
   write(chunk: Buffer, callback?: () => void): boolean {
     this.body += chunk.toString();
     callback?.();
@@ -415,4 +416,32 @@ test("an out-of-order chunk and a client abort are each logged once", async () =
   assert.equal(lines[0].fields.chunks, 0);
   assert.equal(lines[1].fields.status, undefined);
   assert.equal(lines[1].fields.ttfbMs, undefined);
+});
+
+test("session conditional GET and empty 304 pass only on mobile session reads", async () => {
+  const tag = '"' + "a".repeat(64) + '"';
+  for (const [path, mobile, allowed] of [
+    ["/api/profiles/sessions?limit=500", true, true],
+    ["/api/profiles/sessions", false, false],
+    ["/api/config", true, false],
+  ] as const) {
+    const sent: WireMessage[] = [];
+    const broker = acknowledgingBroker(1024, sent);
+    const req = request();
+    req.headers["if-none-match"] = tag;
+    const response = new FakeResponse();
+    await broker.forward(req, response as unknown as ServerResponse, new URL(path, "http://gateway.local"),
+      connector, undefined, undefined, mobile);
+    const message = sent[0];
+    assert.ok(message?.type === "tunnel.http.request");
+    assert.equal(message.headers["if-none-match"], allowed ? tag : undefined);
+    broker.handleConnectorMessage(connector, {
+      type: "tunnel.http.response.start", version: 1, requestId: message.id,
+      status: allowed ? 304 : 200, headers: { etag: tag },
+    });
+    broker.handleConnectorMessage(connector, { type: "tunnel.http.response.end", version: 1, requestId: message.id });
+    assert.equal(response.status, allowed ? 304 : 200);
+    assert.equal(response.headers.etag, allowed ? tag : undefined);
+    assert.equal(response.body, "");
+  }
 });

@@ -338,3 +338,15 @@ test("only permits tunneled Hermes API paths", () => {
     /unsupported_api_path/,
   );
 });
+
+import { sessionTag } from "./index.js";
+test("conditional session reads accept only scoped, bounded validators", () => {
+  const path = "/api/profiles/sessions?offset=500";
+  const tag = '"' + 'a'.repeat(64) + '"';
+  assert.equal(sessionTag("GET", path, tag), tag);
+  for (const invalid of ["*", tag + "\r\n", tag.repeat(2), "W/" + tag]) {
+    assert.equal(sessionTag("GET", path, invalid), undefined);
+  }
+  assert.equal(sessionTag("POST", path, tag), undefined);
+  assert.equal(sessionTag("GET", "/api/config", tag), undefined);
+});

@@ -2452,3 +2452,13 @@ HG-268 列表补修：在已有和新会话中发消息后返回。分别延迟�
 4. Use ordinary Stop with a pending queue. Confirm it pauses automatic sending. With a transient disconnect, confirm queued text and attachments stay available and an ambiguous submit uses the existing delivery recovery UI.
 5. Switch conversations and return. Confirm no messages cross conversation or Mac routing boundaries. Inspect narrow layouts with the keyboard open, dark theme and TalkBack. Test a separate client starting a turn during stop and submit to characterize the session-level upstream race.
 6. Kill and reopen the Android process while messages remain queued. Confirm they are restored in order and paused until the user resumes. Repeat with a queued attachment. Remove the staged attachment and confirm the text is never sent by itself.
+
+### HG-283 · Conditional session GETs
+
+With the account device route and again with one old component, inspect synthetic list and chat
+requests through the Gateway. A warm GET sends one validator per page and receives the same
+ETag with an empty 304 only when unchanged. Edit only page two and then one same-ID message.
+Compare with unconditional reads. No extra preflight or conditional headers on expanded messages,
+mutations, older pages or browser routes. Verify malformed tags are dropped, device access
+revocation still returns the original error, and 200 fallback keeps working without ETags.
+Record only endpoint category, timings, status, counts and bytes. Never record validators or content.

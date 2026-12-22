@@ -533,6 +533,7 @@ fun ChatMessageList(
     searchOpen: Boolean = false,
     /** The older-page load at the top of the transcript (HG-104). */
     olderHistory: OlderHistoryUiState = OlderHistoryUiState(),
+    historyChanged: Boolean = false,
     /** The reader scrolled to the top: load the page before it. */
     onLoadOlder: () -> Unit = {},
     onRetryOlder: () -> Unit = {},
@@ -1425,7 +1426,9 @@ fun ChatMessageList(
         // the "refresh with content already visible" row of docs/DESIGN.md §5.4's table: a 2dp
         // line that does not cover what is being read, never a skeleton over readable text.
         // An older page on its way is the same row of that table: 加载更多 (HG-104).
-        if (transcriptAlpha >= 1f && ((state.historyLoading && state.historyLoaded) || olderHistory.loading)) {
+        val checkingChange = historyChanged && state.historyLoading && state.historyLoaded
+        val revealChange = com.hermes.client.ui.components.showSessionUpdate(sessionId, checkingChange)
+        if (transcriptAlpha >= 1f && (revealChange || olderHistory.loading)) {
             com.hermes.client.ui.components.TopProgressLine(
                 Modifier.fillMaxWidth().align(Alignment.TopCenter),
             )

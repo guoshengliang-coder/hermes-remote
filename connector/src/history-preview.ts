@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { sessionReadKind } from "@hermes-remote/protocol";
 import { boundedResponseBody } from "./hermes-auth.js";
 
 const MESSAGES = /^\/api\/sessions\/[^/]+\/messages$/;
@@ -25,6 +27,7 @@ export async function historyProjection(
   method: string,
   path: string,
   fetchUpstream: (path: string) => Promise<Response>,
+  validator?: string,
 ): Promise<Response | null> {
   if (method !== "GET") return null;
   let url: URL;
@@ -87,7 +90,14 @@ export async function historyProjection(
         };
       }
     }
-    return Response.json(result.page, { headers: { "cache-control": "private, no-store" } });
+    const headers = new Headers({ "cache-control": "private, no-store", "content-type": "application/json" });
+    const body = JSON.stringify(result.page);
+    if (result.response.status === 200 && sessionReadKind(method, path) === "preview") {
+      const tag = `"hr1-${createHash("sha256").update(body).digest("hex")}"`;
+      headers.set("etag", tag);
+      if (validator === tag) return new Response(null, { status: 304, headers });
+    }
+    return new Response(body, { headers });
   }
 
   const offset = Number(sourceOffset);

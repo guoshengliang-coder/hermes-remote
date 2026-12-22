@@ -295,6 +295,7 @@ export class GatewayHttpRouter<TConnector extends HttpConnector> {
         connector,
         (headers) => browserResponseHeaders(apiPath, headers),
         body,
+        false, // Keep browser refresh and cache semantics unchanged.
       );
     } catch (error) {
       this.options.sendAccountError(response, error);

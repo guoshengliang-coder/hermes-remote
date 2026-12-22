@@ -1,5 +1,6 @@
 package com.hermes.client.ui.components
 
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
@@ -21,6 +22,35 @@ import org.robolectric.annotation.Config
 class BrandLoaderTest {
     @get:Rule
     val compose = createComposeRule()
+
+    @Test fun silentCheckShowsOnlyConfirmedSlowChangesAndClearsOnNavigation() {
+        compose.mainClock.autoAdvance = false
+        val confirmed = androidx.compose.runtime.mutableStateOf(false)
+        val owner = androidx.compose.runtime.mutableStateOf("one")
+        compose.setContent {
+            HermesTheme(darkTheme = false) {
+                androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
+                    if (showSessionUpdate(owner.value, confirmed.value)) TopProgressLine()
+                }
+            }
+        }
+        fun bar() = compose.onNodeWithTag("top-progress-line")
+        compose.mainClock.advanceTimeBy(3000)
+        bar().assertDoesNotExist()
+        compose.runOnUiThread { confirmed.value = true }
+        compose.mainClock.advanceTimeByFrame()
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(200)
+        bar().assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(500)
+        bar().assertExists().assertIsDisplayed()
+        compose.runOnUiThread { owner.value = "two" }
+        compose.mainClock.advanceTimeBy(48)
+        bar().assertDoesNotExist()
+        compose.runOnUiThread { confirmed.value = false }
+        compose.mainClock.advanceTimeBy(500)
+        bar().assertDoesNotExist()
+    }
 
     @Test fun a_wait_shorter_than_the_gate_shows_no_loading_furniture() {
         compose.mainClock.autoAdvance = false

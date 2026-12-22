@@ -264,6 +264,12 @@ fun ChatScreen(
     val modelSheet by vm.modelSheet.collectAsStateWithLifecycle()
     val refreshingConversation by vm.refreshing.collectAsStateWithLifecycle()
     val deliveryRecovery by vm.deliveryRecovery.collectAsStateWithLifecycle()
+    val historyChanged by vm.historyChanged.collectAsStateWithLifecycle()
+    LaunchedEffect(state.historyError, state.historyLoaded) {
+        if (state.historyLoaded) state.historyError?.let {
+            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     val olderHistory by vm.olderHistory.collectAsStateWithLifecycle()
     var modelSheetOpen by rememberSaveable(sessionId) { mutableStateOf(false) }
     // "Retry with another model": the model sheet doubles as the picker; when this flag is set,
@@ -1838,6 +1844,7 @@ fun ChatScreen(
                         searchContext = chatSearchContext,
                         searchOpen = searchOpen,
                         olderHistory = olderHistory,
+                        historyChanged = historyChanged,
                         onLoadOlder = { vm.loadOlderHistory() },
                         onRetryOlder = { vm.retryOlderHistory() },
                         onPromptListOpened = { vm.loadEntireHistoryInBackground() },

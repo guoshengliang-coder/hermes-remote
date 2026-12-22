@@ -5,7 +5,7 @@ import { stat, realpath, mkdir, open, readdir, rename, unlink, type FileHandle }
 import { homedir } from "node:os";
 import { basename, dirname, extname, resolve, sep } from "node:path";
 import {
-  ACCOUNT_CONNECTOR_PROTOCOL_VERSION,
+  sessionTag, ACCOUNT_CONNECTOR_PROTOCOL_VERSION,
   LinkHeartbeat, TRANSPORT_HEADER, transportOfferHeader, type TransportOffer,
   BusinessWire, businessFlow,
   PROTOCOL_VERSION,
@@ -455,13 +455,17 @@ async function handleTunnelHttp(socket: WebSocket, request: TunnelHttpRequest): 
       case "hermes":
         break;
     }
+    const validator = sessionTag(request.method, request.path, request.headers["if-none-match"]);
+    const upstreamHeaders = new Headers(request.headers);
+    upstreamHeaders.delete("if-none-match");
+    if (validator) upstreamHeaders.set("if-none-match", validator);
     const projected = await historyProjection(request.method, request.path, (path) =>
-      hermesAuth.request(path, { method: "GET", signal: controller.signal }));
+      hermesAuth.request(path, { method: "GET", signal: controller.signal }), validator);
     const adapted = projected ? undefined : await sessionMutationResponse(request.method, request.path,
       request.bodyBase64 ? Buffer.from(request.bodyBase64, "base64") : undefined, hermesAuth, controller.signal);
     const response = projected ?? adapted ?? await hermesAuth.request(request.path, {
       method: request.method,
-      headers: request.headers,
+      headers: upstreamHeaders,
       body: request.bodyBase64 ? Buffer.from(request.bodyBase64, "base64") : undefined,
       signal: controller.signal,
     });
@@ -471,7 +475,7 @@ async function handleTunnelHttp(socket: WebSocket, request: TunnelHttpRequest): 
       version: PROTOCOL_VERSION,
       requestId: request.id,
       status: response.status,
-      headers: selectResponseHeaders(response.headers),
+      headers: selectResponseHeaders(response.headers, request),
     });
     streamStarted = true;
     let sequence = 0;
@@ -1428,8 +1432,10 @@ function scheduleReconnect(): void {
   setTimeout(connect, decision.delayMs);
 }
 
-function selectResponseHeaders(headers: Headers): Record<string, string> {
+function selectResponseHeaders(headers: Headers, request: TunnelHttpRequest): Record<string, string> {
   const selected: Record<string, string> = {};
+  const tag = sessionTag(request.method, request.path, headers.get("etag"));
+  if (tag) selected.etag = tag;
   for (const name of ["content-type", "content-length", "content-disposition", "cache-control"]) {
     const value = headers.get(name);
     if (value) selected[name] = value;

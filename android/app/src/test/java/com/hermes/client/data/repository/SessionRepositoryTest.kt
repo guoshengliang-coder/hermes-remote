@@ -240,7 +240,7 @@ class SessionRepositoryTest {
     }
 
     @Test fun account_session_rows_are_bound_to_the_mac_that_returned_them() = runTest {
-        val manager = mockk<AccountSessionManager>()
+        val manager = mockk<AccountSessionManager> { every { session } returns MutableStateFlow(null) }
         val affinity = mockk<ConversationDeviceStore>(relaxed = true)
         var route = AccountRoutingContext("account-1", "mac-1")
         every { manager.routingContext() } answers { route }
@@ -268,7 +268,7 @@ class SessionRepositoryTest {
     }
 
     @Test fun history_uses_its_conversation_device_instead_of_the_current_default() = runTest {
-        val manager = mockk<AccountSessionManager>()
+        val manager = mockk<AccountSessionManager> { every { session } returns MutableStateFlow(null) }
         every { manager.routingContext() } returns AccountRoutingContext("account-1", "mac-default")
         val accountRepo = SessionRepository(
             rest = rest,
@@ -288,7 +288,7 @@ class SessionRepositoryTest {
     }
 
     @Test fun delete_routes_to_the_row_mac_and_removes_its_persisted_affinity() = runTest {
-        val manager = mockk<AccountSessionManager>()
+        val manager = mockk<AccountSessionManager> { every { session } returns MutableStateFlow(null) }
         every { manager.routingContext() } returns AccountRoutingContext("account-1", "mac-default")
         val affinity = mockk<ConversationDeviceStore>(relaxed = true)
         every { manager.session } returns MutableStateFlow(
@@ -320,10 +320,39 @@ class SessionRepositoryTest {
         verify { affinity.remove("account-1", "personal", "session-2") }
     }
 
+    @Test fun retiredLoginCannotPublishHistoryOrListOnTheSameMac() = runTest {
+        val original = com.hermes.client.data.auth.AccountSession(
+            baseUrl = "https://gateway.example", accountId = "a", installationId = "i",
+            installationDisplayName = "test", accessToken = "", accessExpiresAt = "",
+            refreshToken = "", refreshExpiresAt = "", selectedDeviceId = "mac", modelSyncGeneration = "one",
+        )
+        val current = MutableStateFlow<com.hermes.client.data.auth.AccountSession?>(original)
+        val manager = mockk<AccountSessionManager>()
+        every { manager.session } returns current
+        every { manager.routingContext() } returns AccountRoutingContext("a", "mac")
+        val accountRepo = SessionRepository(rest, backgroundScope, accountSessions = manager)
+        val replacement = original.copy(modelSyncGeneration = "two")
+        coEvery { rest.profileSessions(any(), false, "mac", any(), any(), 1) } coAnswers {
+            current.value = replacement
+            ProfileSessionsDto(sessions = listOf(dto("stale", "tui", 1)))
+        }
+        assertTrue(runCatching { accountRepo.listAllProfiles() }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertNull(accountRepo.loadedSessionTokens.value)
+        current.value = original
+        coEvery { rest.messagesRaw("s", "p", "mac", any(), any(), any(), any()) } coAnswers {
+            current.value = replacement
+            """{"messages":[{"id":1,"role":"assistant","content":"old"}]}"""
+        }
+        assertTrue(runCatching { accountRepo.history("s", "p", "mac") }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertNull(accountRepo.cachedHistory("s", "p", "mac"))
+        current.value = original
+        assertNull(accountRepo.cachedHistory("s", "p", "mac"))
+    }
+
     @Test fun a_route_change_during_paging_never_publishes_or_binds_old_rows() = runTest {
         for (newRoute in listOf(AccountRoutingContext("account-1", "mac-2"),
             AccountRoutingContext("account-2", "mac-1"), null)) {
-            val manager = mockk<AccountSessionManager>()
+            val manager = mockk<AccountSessionManager> { every { session } returns MutableStateFlow(null) }
             val affinity = mockk<ConversationDeviceStore>(relaxed = true)
             var route: AccountRoutingContext? = AccountRoutingContext("account-1", "mac-1")
             every { manager.routingContext() } answers { route }
