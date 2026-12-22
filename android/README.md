@@ -1504,3 +1504,11 @@ history preview can reuse an exact in-memory representation on 304. A missing va
 the ordinary GET path. The session owner, login generation, device, origin and query must match.
 A changed tail still goes through window merging and runtime reconciliation. See
 [device checks and local measurements](../docs/ANDROID_SMOKE.md#hg-283).
+
+### HG-284 · Secure connection diagnostics and startup recovery
+
+Consistent secure handshake failures without contradictory HTTP evidence offer HR-CONN-012.
+A foreground cold start or initial setup can make one additional status check after a stable
+default-network change or a connection that recovered during diagnosis. Authentication, route
+ownership, gateway readiness and initial data gates still apply. The device picker shows discovery
+instructions only after a successful empty result. See docs/ANDROID_SMOKE.md for physical checks.

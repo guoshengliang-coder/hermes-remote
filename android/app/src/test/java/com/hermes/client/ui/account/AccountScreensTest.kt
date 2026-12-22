@@ -197,9 +197,21 @@ class AccountScreensTest {
         compose.onRoot().captureRoboImage("/tmp/hermes-account-devices-dark-large.png")
     }
 
+    @Test fun failedDeviceListDoesNotClaimThereAreNoMacs() {
+        show(AccountDevicesUiState(
+            stage = AccountStage.SIGNED_IN,
+            session = session(selectedDeviceId = null),
+            error = AccountUiError("HR-CONN-012", true, AccountRetryAction.REFRESH),
+        )) { vm -> DeviceSelectionScreen(onBack = {}, vm = vm) }
+        compose.onNodeWithText("还没有可用的 Mac").assertDoesNotExist()
+        compose.onNodeWithText("无法建立安全连接", substring = true).assertIsDisplayed()
+        compose.onRoot().captureRoboImage("/tmp/hg284-device-error.png")
+    }
+
     @Test fun emptyDeviceStateExplainsAutomaticDiscovery() {
         show(
             AccountDevicesUiState(
+                devicesLoaded = true,
                 stage = AccountStage.SIGNED_IN,
                 session = session(selectedDeviceId = null),
             ),

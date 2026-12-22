@@ -72,9 +72,9 @@ class StartupViewModelTest {
 
     @After fun tearDown() = Dispatchers.resetMain()
 
-    private fun vm(accountSessions: AccountSessionManager? = activeAccount) = StartupViewModel(
+    private fun vm(accountSessions: AccountSessionManager? = activeAccount, network: ConnectivityChecker = connectivity) = StartupViewModel(
         credentials,
-        connectivity,
+        network,
         chat,
         sessions,
         profiles,
@@ -617,6 +617,133 @@ class StartupViewModelTest {
 
         val failed = vm.state.value as StartupUiState.Failed
         assertEquals(StartupFailure.CONNECTION_FAILED, failed.failure)
+    }
+
+    private class Network : ConnectivityChecker, com.hermes.client.data.network.DefaultNetworkChanges {
+        val events = kotlinx.coroutines.flow.MutableSharedFlow<Boolean>(extraBufferCapacity = 8)
+        override fun changes() = events
+        override fun isOnline() = true
+    }
+
+    @Test fun networkChangesAreDebouncedAndOneFailedRecheckExhaustsBudget() = runTest {
+        val network = Network()
+        coEvery { rest.gatewayStatus() } throws javax.net.ssl.SSLHandshakeException("closed")
+        val vm = vm(network = network)
+        vm.onActivityCreated(true)
+        vm.onForeground()
+        advanceTimeBy(4_000)
+        network.events.emit(true)
+        advanceTimeBy(400)
+        network.events.emit(false)
+        advanceTimeBy(800)
+        coVerify(exactly = 3) { rest.gatewayStatus() }
+        repeat(3) { network.events.emit(true) }
+        advanceTimeBy(2_000)
+        network.events.emit(true)
+        advanceTimeBy(4_000)
+        coVerify(exactly = 4) { rest.gatewayStatus() }
+        assertTrue(vm.state.value is StartupUiState.Failed)
+        vm.onBackground()
+    }
+
+    @Test fun changingDeviceOrBackgroundingInvalidatesNetworkWakeup() = runTest {
+        val network = Network()
+        val current = MutableStateFlow(accountSession())
+        every { activeAccount.session } returns current
+        coEvery { rest.gatewayStatus() } throws java.net.SocketTimeoutException()
+        val vm = vm(network = network)
+        vm.onActivityCreated(true)
+        vm.onForeground()
+        advanceTimeBy(4_000)
+        network.events.emit(true)
+        current.value = current.value.copy(selectedDeviceId = "replacement")
+        advanceTimeBy(1_000)
+        current.value = accountSession()
+        network.events.emit(true)
+        advanceTimeBy(200)
+        vm.onBackground()
+        advanceTimeBy(2_000)
+        coVerify(exactly = 3) { rest.gatewayStatus() }
+    }
+
+    @Test fun certificateRejectionDoesNotWakeOnNetworkChange() = runTest {
+        val network = Network()
+        coEvery { rest.gatewayStatus() } throws javax.net.ssl.SSLHandshakeException("test").apply {
+            initCause(java.security.cert.CertificateException())
+        }
+        val vm = vm(network = network)
+        vm.onActivityCreated(true)
+        vm.onForeground()
+        advanceTimeBy(4_000)
+        network.events.emit(true)
+        advanceTimeBy(2_000)
+        vm.onBackground()
+        vm.onForeground()
+        advanceTimeBy(4_000)
+        coVerify(exactly = 1) { rest.gatewayStatus() }
+        vm.onBackground()
+    }
+
+    @Test fun httpFailureBeforeTwoHandshakeFailuresIsNotPureTls() = runTest {
+        var calls = 0
+        coEvery { rest.gatewayStatus() } answers {
+            if (++calls == 1) throw com.hermes.client.data.network.HermesApiException(503, "unavailable")
+            throw javax.net.ssl.SSLHandshakeException("test")
+        }
+        val network = Network()
+        val vm = vm(network = network)
+        vm.onActivityCreated(true)
+        vm.onForeground()
+        advanceTimeBy(4_000)
+        network.events.emit(true)
+        advanceTimeBy(2_000)
+        assertEquals(3, calls)
+        coVerify { diagnostics.diagnose(
+            listOf("HTTP_503", "SSLHandshakeException", "SSLHandshakeException"), any(), any(),
+        ) }
+        vm.onBackground()
+    }
+
+    @Test fun lateSocketAfterSuccessfulNetworkRecheckOnlyResumesInitialData() = runTest {
+        var calls = 0
+        coEvery { rest.gatewayStatus() } answers {
+            if (++calls <= 3) throw java.net.SocketTimeoutException()
+            readyStatus
+        }
+        val network = Network()
+        val vm = vm(network = network)
+        vm.onActivityCreated(true)
+        vm.onForeground()
+        advanceTimeBy(4_000)
+        network.events.emit(true)
+        advanceTimeBy(StartupViewModel.CONNECTION_TIMEOUT_MS + 1_000)
+        assertTrue(vm.state.value is StartupUiState.Failed)
+        connection.value = ConnectionState.Connected
+        advanceTimeBy(2_000)
+        assertEquals(StartupUiState.Hidden, vm.state.value)
+        assertEquals(4, calls)
+        coVerify(exactly = 1) { sessions.listAllProfiles() }
+        vm.onBackground()
+    }
+
+    @Test fun recoveryDuringDiagnosisDoesNotLeaveColdGateFailed() = runTest {
+        var calls = 0
+        coEvery { rest.gatewayStatus() } answers {
+            if (++calls <= 3) throw javax.net.ssl.SSLHandshakeException("closed")
+            readyStatus
+        }
+        coEvery { diagnostics.diagnose(any(), any(), any()) } coAnswers {
+            connection.value = ConnectionState.Connected
+            kotlinx.coroutines.delay(100)
+            ConnectionDiagnosis.UNKNOWN
+        }
+        val vm = vm()
+        vm.onActivityCreated(true)
+        vm.onForeground()
+        advanceTimeBy(10_000)
+        assertEquals(StartupUiState.Hidden, vm.state.value)
+        assertEquals(4, calls)
+        coVerify(exactly = 1) { sessions.listAllProfiles() }
     }
 
     @Test fun lateAutomaticRecoveryDismissesTimeoutActions() = runTest {

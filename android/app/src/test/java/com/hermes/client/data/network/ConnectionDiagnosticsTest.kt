@@ -18,6 +18,28 @@ class ConnectionDiagnosticsTest {
     private val credentials = mockk<CredentialStore>()
     private val accountSessions = mockk<AccountSessionManager>()
 
+    @Test fun secureHandshakeRequiresConsistentEvidence() = runBlocking {
+        val client = createUpdateHttpClient().newBuilder().addInterceptor {
+            throw javax.net.ssl.SSLHandshakeException("closed")
+        }.build()
+        val diagnostics = ConnectionDiagnostics(client, credentials, accountSessions)
+        val origin = "https://example.invalid"
+        val tls = "SSLHandshakeException"
+        assertEquals(ConnectionDiagnosis.SECURE_CONNECTION_FAILED,
+            diagnostics.diagnose(listOf(tls, tls, tls), origin, origin))
+        assertEquals(ConnectionDiagnosis.UNKNOWN,
+            diagnostics.diagnose(listOf(tls, "SocketTimeoutException"), origin, origin))
+        val server = MockWebServer()
+        server.start()
+        try {
+            repeat(4) { server.enqueue(MockResponse.Builder().code(200).build()) }
+            val base = server.url("/").toString()
+            assertEquals(ConnectionDiagnosis.FLAPPING,
+                ConnectionDiagnostics(createUpdateHttpClient(), credentials, accountSessions)
+                    .diagnose(listOf(tls, tls), base, base))
+        } finally { server.close() }
+    }
+
     @Test fun repeatedAddressFailureOnCustomOriginNeverContactsOfficialService() = runBlocking {
         val server = MockWebServer()
         server.start()

@@ -29,6 +29,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
@@ -43,6 +44,7 @@ enum class StartupFailure(val code: String) {
     ADDRESS_NOT_FOUND("HR-CONN-008"),
     CONNECTION_TIMEOUT("HR-CONN-009"),
     SERVICE_UNAVAILABLE("HR-CONN-010"),
+    SECURE_CONNECTION_FAILED("HR-CONN-012"),
     CONNECTION_FLAPPING("HR-CONN-011"),
     INITIAL_DATA_FAILED("HR-RPC-001"),
     CONFIGURATION_FAILED("HR-CONFIG-001"),
@@ -125,6 +127,62 @@ class StartupViewModel @Inject constructor(
     private var activeDestination: StartupDestination = StartupDestination.Sessions
     @Volatile private var appForeground = false
 
+    // One budget per user-initiated gate. A new login or selected Mac cannot inherit it.
+    private class Recovery(val owner: Pair<String, String?>?) {
+        var networkReady = false
+        var eligible = false
+        var consumed = false
+        var statusConfirmed = false
+        var blocked = false
+        var priorFailure = StartupFailure.CONNECTION_FAILED
+    }
+
+    private fun owner() = accountSessions?.session?.value?.let { it.modelSyncGeneration to it.selectedDeviceId }
+    private var recovery = Recovery(null)
+    private var networkJob: Job? = null
+
+    private fun watchNetwork() {
+        if (!appForeground || recovery.owner == null || recovery.consumed ||
+            _state.value !is StartupUiState.Loading && _state.value !is StartupUiState.Failed
+        ) {
+            networkJob?.cancel()
+            networkJob = null
+            return
+        }
+        val source = connectivity as? com.hermes.client.data.network.DefaultNetworkChanges ?: return
+        if (networkJob?.isActive == true) return
+        networkJob = viewModelScope.launch {
+            source.changes().collectLatest { available ->
+                val gate = recovery
+                gate.networkReady = false
+                if (!available || gate.consumed || gate.owner == null) return@collectLatest
+                delay(600)
+                if (gate !== recovery || !appForeground || !connectivity.isOnline()) return@collectLatest
+                DebugLog.log("net", "default network changed net=${com.hermes.client.data.network.NetworkTransports.current()}")
+                gate.networkReady = true
+                val failed = _state.value as? StartupUiState.Failed ?: return@collectLatest
+                if (gate.eligible) recheck(failed.reason, gate)
+            }
+        }
+    }
+
+    private fun recheck(reason: StartupReason, gate: Recovery) {
+        if (!appForeground || gate !== recovery || gate.consumed || gate.blocked ||
+            gate.owner == null || gate.owner != owner() || !hasAccountConnection()
+        ) return
+        gate.consumed = true
+        startAttempt(reason, debounceMs = 0L, recheck = gate)
+    }
+
+    // A successful status check can outlive the wait for gateway.ready. Resume only
+    // the readiness/data gates, never spend another probe or replace the new socket.
+    private fun resumeConfirmedConnection(failed: StartupUiState.Failed) {
+        if (appForeground && recovery.statusConfirmed && recovery.owner == owner() &&
+            failed.failure == StartupFailure.CONNECTION_FAILED &&
+            chat.connectionState.value is ConnectionState.Connected && hasAccountConnection()
+        ) startAttempt(failed.reason, debounceMs = 0L, recheck = recovery)
+    }
+
     init {
         // The gate covers the whole app, so when it appears — and how far it got before giving up
         // — is the first thing anyone diagnosing a "the app showed an error on startup" report
@@ -136,7 +194,10 @@ class StartupViewModel @Inject constructor(
         // that one is never superseded in time to be dropped. The alternative — logging at every
         // assignment — would scatter the same statement across a dozen sites.
         viewModelScope.launch {
-            _state.collect { current -> DebugLog.log("startup", describe(current)) }
+            _state.collect { current ->
+                DebugLog.log("startup", describe(current))
+                watchNetwork()
+            }
         }
         // Automatic backoff may recover after the 15-second UI timeout. If that happens while the
         // failure actions are visible, dismiss the gate without requiring an unnecessary tap.
@@ -144,9 +205,14 @@ class StartupViewModel @Inject constructor(
             chat.connectionState.collect { connection ->
                 val failed = _state.value as? StartupUiState.Failed
                 if (connection is ConnectionState.Connected && failed != null) {
-                    when {
-                        failed.failure != StartupFailure.INITIAL_DATA_FAILED ->
-                            startAttempt(failed.reason, debounceMs = 0L)
+                    if (failed.failure != StartupFailure.INITIAL_DATA_FAILED && !recovery.blocked &&
+                        recovery.owner == owner() && hasAccountConnection()
+                    ) {
+                        when {
+                            recovery.consumed -> resumeConfirmedConnection(failed)
+                            recovery.eligible -> recheck(failed.reason, recovery)
+                            else -> startAttempt(failed.reason, debounceMs = 0L)
+                        }
                     }
                 } else if (
                     appForeground &&
@@ -183,17 +249,23 @@ class StartupViewModel @Inject constructor(
     /** Re-evaluates connection readiness whenever the process returns to the foreground. */
     fun onForeground() {
         appForeground = true
+        watchNetwork()
         if (attemptJob?.isActive == true) return
         if (_state.value is StartupUiState.RepairRequired) return
         if (requireAccountRepair(StartupReason.CONNECTION_RECOVERY)) return
         if (!hasAccountConnection()) { _state.value = StartupUiState.Hidden; return }
         val failed = _state.value as? StartupUiState.Failed
-        if (chat.connectionState.value is ConnectionState.Connected && connectivity.isOnline()) {
-            if (failed != null) {
-                startAttempt(failed.reason, debounceMs = 0L)
-            } else {
-                _state.value = StartupUiState.Hidden
+        if (failed != null) {
+            when {
+                recovery.blocked || failed.failure == StartupFailure.INITIAL_DATA_FAILED -> return
+                recovery.consumed -> resumeConfirmedConnection(failed)
+                recovery.eligible -> recheck(failed.reason, recovery)
+                else -> startAttempt(failed.reason, debounceMs = 0L)
             }
+            return
+        }
+        if (chat.connectionState.value is ConnectionState.Connected && connectivity.isOnline()) {
+            _state.value = StartupUiState.Hidden
             return
         }
         startAttempt(StartupReason.CONNECTION_RECOVERY, debounceMs = HOT_START_DEBOUNCE_MS)
@@ -201,7 +273,15 @@ class StartupViewModel @Inject constructor(
 
     fun onBackground() {
         appForeground = false
+        networkJob?.cancel()
+        networkJob = null
+        recovery.networkReady = false
         val loading = _state.value as? StartupUiState.Loading
+        if (recovery.consumed && loading != null) {
+            attemptJob?.cancel()
+            attemptJob = null
+            _state.value = StartupUiState.Failed(loading.reason, StartupFailure.CONNECTION_FAILED)
+        }
         if (loading?.reason == StartupReason.CONNECTION_RECOVERY) {
             attemptJob?.cancel()
             attemptJob = null
@@ -260,8 +340,11 @@ class StartupViewModel @Inject constructor(
         reason: StartupReason,
         debounceMs: Long,
         forceReconnect: Boolean = false,
+        recheck: Recovery? = null,
     ) {
         attemptJob?.cancel()
+        val gate = recheck ?: Recovery(if (reason == StartupReason.CONNECTION_RECOVERY) null else owner())
+        recovery = gate
         if (debounceMs == 0L) {
             _state.value = StartupUiState.Loading(reason, StartupPhase.CONFIGURATION)
         }
@@ -306,20 +389,30 @@ class StartupViewModel @Inject constructor(
 
                 _state.value = StartupUiState.Loading(reason, StartupPhase.AUTHENTICATION)
                 val causes = mutableListOf<String?>()
-                suspend fun statusProbe(): GatewayProbeResult = probeAccountConnection()
-                var probe = statusProbe()
-                if (probe is GatewayProbeResult.Unreachable) causes += probe.cause
-                for (retryNumber in 1..MAX_AUTO_RETRIES) {
-                    if (!probe.isTransientConnectionFailure()) break
+                suspend fun statusProbe(): GatewayProbeResult = probeAccountConnection().also {
+                    when (it) {
+                        is GatewayProbeResult.Unreachable -> causes += it.cause
+                        is GatewayProbeResult.ServerFailure -> causes += "HTTP_${it.statusCode}"
+                        else -> Unit
+                    }
+                }
+                val resumeOnly = recheck?.statusConfirmed == true
+                var probe = if (resumeOnly) GatewayProbeResult.Reachable else statusProbe()
+                for (retryNumber in 1..(if (recheck == null) MAX_AUTO_RETRIES else 0)) {
+                    if (!probe.isTransientConnectionFailure() || "CertificateRejected" in causes) break
                     _state.value = StartupUiState.Loading(
                         reason, StartupPhase.AUTHENTICATION, retryAttempt = retryNumber,
                     )
                     delay(RETRY_DELAY_MS * retryNumber)
                     probe = statusProbe()
-                    if (probe is GatewayProbeResult.Unreachable) causes += probe.cause
+                }
+                if (recheck != null && (gate.owner != owner() || !hasAccountConnection())) {
+                    minimumDisplay?.cancel()
+                    if (!requireAccountRepair(reason)) fail(reason, StartupFailure.CONNECTION_FAILED)
+                    return@coroutineScope
                 }
                 when (probe) {
-                    GatewayProbeResult.Reachable -> Unit
+                    GatewayProbeResult.Reachable -> gate.statusConfirmed = true
                     is GatewayProbeResult.Unauthorized -> {
                         minimumDisplay?.cancel()
                         requireConfigurationRepair(
@@ -355,8 +448,8 @@ class StartupViewModel @Inject constructor(
                         val genericFailure = probe.errorCode !in setOf(
                             "device_offline", "HR-CONN-005", "HR-AUTH-007", "HR-ACCOUNT-001", "HR-ACCOUNT-002",
                         )
-                        val diagnosed = if (genericFailure) diagnoseConnection(
-                            reason, causes + "HTTP_${probe.statusCode}",
+                        val diagnosed = if (genericFailure && recheck == null) diagnoseConnection(
+                            reason, causes,
                         ) else null
                         fail(
                             reason,
@@ -372,7 +465,25 @@ class StartupViewModel @Inject constructor(
                     }
                     is GatewayProbeResult.Unreachable -> {
                         minimumDisplay?.cancel()
-                        val diagnosed = diagnoseConnection(reason, causes)
+                        val disconnected = chat.connectionState.value !is ConnectionState.Connected
+                        gate.blocked = causes.any { it == "CertificateRejected" }
+                        gate.eligible = gate.owner != null && !gate.blocked && causes.isNotEmpty() &&
+                            causes.all { it in TRANSPORT_FAILURES }
+                        val diagnosed = when {
+                            recheck == null -> diagnoseConnection(reason, causes)
+                            probe.cause == "SSLHandshakeException" &&
+                                gate.priorFailure == StartupFailure.SECURE_CONNECTION_FAILED -> gate.priorFailure
+                            else -> StartupFailure.CONNECTION_FAILED
+                        }
+                        gate.priorFailure = diagnosed
+                        if (gate !== recovery) return@coroutineScope
+                        val restored = disconnected && chat.connectionState.value is ConnectionState.Connected
+                        if (gate.eligible && !gate.consumed && appForeground && gate.owner == owner() &&
+                            hasAccountConnection() && (restored || gate.networkReady)
+                        ) {
+                            this@StartupViewModel.recheck(reason, gate)
+                            return@coroutineScope
+                        }
                         fail(
                             reason,
                             if (connectivitySaysOffline && diagnosed in setOf(
@@ -389,6 +500,7 @@ class StartupViewModel @Inject constructor(
                 val trigger = if (reason == StartupReason.COLD_START) com.hermes.client.data.network.ConnectionRecoveryTrigger.COLD_START
                     else com.hermes.client.data.network.ConnectionRecoveryTrigger.FOREGROUND
                 when {
+                    resumeOnly -> Unit
                     forceReconnect -> chat.reconnect(trigger)
                     current is ConnectionState.Disconnected -> chat.connect(trigger)
                     current is ConnectionState.Reconnecting || current is ConnectionState.Error -> chat.reconnect(trigger)
@@ -410,6 +522,11 @@ class StartupViewModel @Inject constructor(
                         .first { it is ConnectionState.Connected }
                 } != null
 
+                if (recheck != null && gate.owner != owner()) {
+                    minimumDisplay?.cancel()
+                    if (!requireAccountRepair(reason)) fail(reason, StartupFailure.CONNECTION_FAILED)
+                    return@coroutineScope
+                }
                 if (connected) {
                     _state.value = StartupUiState.Loading(reason, StartupPhase.INITIAL_DATA)
                     val initialized = try {
@@ -439,6 +556,10 @@ class StartupViewModel @Inject constructor(
                     val completionAnimation = minimumDisplay?.let { async { delay(SUCCESS_COMPLETION_MS) } }
                     minimumDisplay?.await()
                     completionAnimation?.await()
+                    if (recheck != null && gate.owner != owner()) {
+                        if (!requireAccountRepair(reason)) fail(reason, StartupFailure.CONNECTION_FAILED)
+                        return@coroutineScope
+                    }
                     _state.value = StartupUiState.Hidden
                     if (repairReason != null) {
                         repairReason = null
@@ -470,6 +591,7 @@ class StartupViewModel @Inject constructor(
             ConnectionDiagnosis.ADDRESS_NOT_FOUND -> StartupFailure.ADDRESS_NOT_FOUND
             ConnectionDiagnosis.CONNECTION_TIMEOUT -> StartupFailure.CONNECTION_TIMEOUT
             ConnectionDiagnosis.SERVICE_UNAVAILABLE -> StartupFailure.SERVICE_UNAVAILABLE
+            ConnectionDiagnosis.SECURE_CONNECTION_FAILED -> StartupFailure.SECURE_CONNECTION_FAILED
             ConnectionDiagnosis.FLAPPING -> StartupFailure.CONNECTION_FLAPPING
         }
     }
@@ -549,7 +671,11 @@ class StartupViewModel @Inject constructor(
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
     } catch (error: Exception) {
-        GatewayProbeResult.Unreachable(error.javaClass.simpleName)
+        val rejected = generateSequence<Throwable>(error) { it.cause }.take(8).any {
+            it is java.security.cert.CertificateException || it is javax.net.ssl.SSLPeerUnverifiedException ||
+                it is java.security.cert.CertPathValidatorException
+        }
+        GatewayProbeResult.Unreachable(if (rejected) "CertificateRejected" else error.javaClass.simpleName)
     }
 
     private fun requireConfigurationRepair(reason: StartupReason, failure: StartupFailure) {
@@ -595,6 +721,10 @@ class StartupViewModel @Inject constructor(
         const val MAX_AUTO_RETRIES = 2
         const val RETRY_DELAY_MS = 600L
         const val MINIMUM_COLD_START_MS = 450L
+        private val TRANSPORT_FAILURES = setOf(
+            "SSLHandshakeException", "SocketTimeoutException", "ConnectException", "UnknownHostException",
+            "NoRouteToHostException", "SocketException", "InterruptedIOException", "IOException",
+        )
         const val CONNECTION_TIMEOUT_MS = 15_000L
         const val INITIAL_DATA_TIMEOUT_MS = 15_000L
         const val SUCCESS_COMPLETION_MS = 520L

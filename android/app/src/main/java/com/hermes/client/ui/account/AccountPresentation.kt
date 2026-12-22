@@ -45,6 +45,9 @@ internal fun accountErrorText(
         "HR-BIND-001" -> localized(language, "这个账号还没有连接 Desktop，请先在 Mac 上打开 Hermes Go Desktop。", "This account has no Desktop connection yet. Open Hermes Go Desktop on the Mac.")
         "HR-BIND-009" -> localized(language, "请先选择要使用的 Mac。", "Choose which Mac to use.")
         "HR-BIND-011" -> localized(language, "这台 Mac 已无法由当前账号使用，请选择其他设备。", "That Mac is no longer available to this account. Choose another device.")
+        "HR-CONN-012" -> AppErrorCode.SECURE_CONNECTION_FAILED.localizedSummary(language)
+        "HR-CONN-008" -> AppErrorCode.ADDRESS_NOT_FOUND.localizedSummary(language)
+        "HR-CONN-009" -> AppErrorCode.CONNECTION_TIMEOUT.localizedSummary(language)
         "HR-CONN-005" -> AppErrorCode.CONNECTOR_OFFLINE.localizedSummary(language)
         else -> localized(language, "账号服务暂时不可用，请稍后重试。", "The account service is temporarily unavailable. Try again shortly.")
     }

@@ -134,6 +134,7 @@ object AppModule {
     @Singleton
     @AccountHttpClient
     fun provideAccountHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .eventListenerFactory(com.hermes.client.data.network.ConnectionTrace)
         .dns(RelayDns())
         .pingInterval(GATEWAY_PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
         .build()

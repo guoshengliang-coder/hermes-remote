@@ -171,7 +171,7 @@ internal fun DeviceContent(
         }
     }
     if (state.busy) LoadingRow(localized(language, "正在加载设备…", "Loading devices…"))
-    if (!state.busy && state.devices.isEmpty()) {
+    if (!state.busy && state.devicesLoaded && state.error == null && state.devices.isEmpty()) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.large,

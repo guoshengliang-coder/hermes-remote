@@ -70,6 +70,7 @@ data class AccountDevicesUiState(
     val email: String = "",
     val code: String = "",
     val session: AccountSession? = null,
+    val devicesLoaded: Boolean = false,
     val devices: List<AccountDeviceDto> = emptyList(),
     val maxOwnedDevices: Int = 3,
     val deviceRouteMode: AccountDeviceRouteMode = AccountDeviceRouteMode.EXPLICIT_DEVICE,
@@ -755,6 +756,7 @@ class AccountDevicesViewModel @Inject constructor(
             _state.value = _state.value.copy(
                 stage = AccountStage.SIGNED_IN,
                 session = sessions.session.value,
+                devicesLoaded = true,
                 devices = response.items,
                 maxOwnedDevices = response.maxOwnedDevices,
                 deviceRouteMode = routeMode,
@@ -788,9 +790,18 @@ class AccountDevicesViewModel @Inject constructor(
         } catch (error: AccountApiException) {
             handleAuthenticatedAccountError(current, error, rejectedDeviceId = null)
             showError(error, AccountRetryAction.REFRESH)
-        } catch (_: Exception) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (!sessions.isRequestLoginCurrent(current.modelSyncGeneration)) return
             showError(
-                "HR-ACCOUNT-002",
+                when (error) {
+                    is javax.net.ssl.SSLHandshakeException -> "HR-CONN-012"
+                    is java.net.UnknownHostException -> "HR-CONN-008"
+                    is java.net.SocketTimeoutException, is java.net.ConnectException,
+                    is java.net.NoRouteToHostException -> "HR-CONN-009"
+                    else -> "HR-ACCOUNT-002"
+                },
                 retryable = true,
                 retryAction = AccountRetryAction.REFRESH,
             )

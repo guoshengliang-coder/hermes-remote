@@ -435,3 +435,13 @@ Lane transitions include `cause` (`write_queue`, `round_trip_missing`, `round_tr
 发送回调成功仅表示 Gateway 本机写入完成。Android 的 `create-reply` 记录区分
 匹配、迟到和旧连接。等待期间的不可解析文本帧和二进制帧只记录帧类别，不能据此
 把这些帧认定为该回包。用隔离测试会话在实际问题网络上比对，不采集消息正文。
+
+### HG-284 · Android 连接阶段
+
+账号刷新、设备读取、状态请求失败与公开检查可查看 `[net]` 下的 operation、stage、
+connection、http、result、elapsedMs 和 net。dns、tcp、tls、http、response 是最后观察到的阶段，
+不是责任方。http=0 表示未记录响应状态。dialed 表示曾尝试拨号，reused 表示获得连接前未观察到
+拨号，unknown 表示未观察到连接分配。不要从缺失事件推定解析失败或缓存命中。
+公开检查与账号请求使用隔离客户端。账号刷新可被多个调用者共享，端点准备失败次数不等于
+握手次数。net 是记录时的默认网络快照，不能证明单个请求经过 VPN。按进程分段核对，
+不要把应用重启与网络切换当作同一变量。原机对照步骤见 ANDROID_SMOKE.md 的 HG-284。

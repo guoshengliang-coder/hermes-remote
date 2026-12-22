@@ -50,6 +50,8 @@ fun AppError.localizedSummary(language: AppLanguage): String = when (code) {
             localized(language, "暂时连不上服务，请切换 Wi-Fi 或移动网络后重试。", "Couldn't reach the service. Switch Wi-Fi or mobile data and retry.")
         AppErrorCode.SERVICE_UNAVAILABLE ->
             localized(language, "服务地址能访问，但 Relay 没有正常响应，请稍后重试。", "The service address responds, but the Relay isn't responding properly. Try again later.")
+        AppErrorCode.SECURE_CONNECTION_FAILED ->
+            localized(language, "无法建立安全连接，请切换 Wi-Fi 或移动网络后重试。", "Couldn't establish a secure connection. Switch Wi-Fi or mobile data and retry.")
         AppErrorCode.CONNECTION_FLAPPING ->
             localized(
                 language,
@@ -463,6 +465,7 @@ fun AppErrorCode.localizedShortLabel(language: AppLanguage): String? = when (thi
         localized(language, "连不上服务", "Can't reach the service")
     AppErrorCode.SERVICE_UNAVAILABLE ->
         localized(language, "服务没正常响应", "Service isn't responding properly")
+    AppErrorCode.SECURE_CONNECTION_FAILED -> localized(language, "无法建立安全连接", "Secure connection failed")
     AppErrorCode.CONNECTION_FLAPPING ->
         localized(language, "连接时好时坏", "Connection keeps changing")
     else -> null

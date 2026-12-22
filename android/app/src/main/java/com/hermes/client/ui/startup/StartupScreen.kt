@@ -447,6 +447,7 @@ private fun FailureGroup(
         StartupFailure.ADDRESS_NOT_FOUND,
         StartupFailure.CONNECTION_TIMEOUT,
         StartupFailure.SERVICE_UNAVAILABLE,
+        StartupFailure.SECURE_CONNECTION_FAILED,
         StartupFailure.CONNECTION_FLAPPING,
         StartupFailure.CONNECTOR_OFFLINE,
         -> localizedSummaryForValue(state.failure.code, language) ?: state.failure.code
