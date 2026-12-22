@@ -74,6 +74,7 @@ production features or changing Android until its later adoption gate. Google an
 providers; the existing Google implementation remains behind an independent default-off flag.
 The Desktop E4-B signed-release, atomic-install, LaunchAgent, and rollback contract is documented in
 `docs/DESKTOP_RELEASE_MANIFEST.md`; local automated evidence is in `docs/DESKTOP_E4_TEST_RECORD.md`.
+For Connector updates, see [component signing and the M4 signing host](docs/DESKTOP_RELEASE_CHANNEL.md#connector-component-signing).
 The follow-up plan for environment preflight, exact safe reuse, a shared component store, and
 on-demand browser/speech/document capabilities is in `docs/DESKTOP_COMPONENTIZED_INSTALL_PLAN.md`.
 The default-off E5 whole-device sharing implementation and its remaining live-provider, interactive

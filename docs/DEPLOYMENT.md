@@ -1,11 +1,25 @@
 # MVP deployment
 
-## HG-283 Gateway 0.4.44 release preparation
+## HG-283 publication
 
-PR #797 enables conditional mobile reads of session lists and recent chat previews.
-Use the matching main OCI and operator bundles for R5-F1. Keep schema 20, existing
-protocol versions, minimum clients and production flags. Verify the public version,
-health and authenticated routing. Retain the previous slot for rollback. Web is unchanged.
+On 2026-12-22 [PR #797](https://github.com/guoshengliang-coder/hermes-remote/pull/797)
+shipped conditional reads for session lists and recent chat previews. Both version PRs
+(#798 and #799) passed their PR and main gates.
+
+| Artifact | Source | Production verification |
+| --- | --- | --- |
+| Gateway 0.4.44 | `6535fbfd64e9` | R5-F1 committed to green, public capabilities matched and relay health returned 200. Rollback version 0.4.43. |
+| Android 0.1.214 (215) | `b42ff10f0708` | [Package gate](https://github.com/guoshengliang-coder/hermes-remote/actions/runs/50962970330) passed. Full public download matched size, hash, package, version and certificate. |
+| Connector 0.1.23 | `6535fbfd64e9` | [CI candidate](https://github.com/guoshengliang-coder/hermes-remote/actions/runs/50960418106) and Node 22.23.2 published together on component channel 0.4.20. |
+
+The [M4 signing procedure](DESKTOP_RELEASE_CHANNEL.md#connector-component-signing) used
+the existing key under a one-publication exception. The components-only publisher tagged
+`desktop-components-v0.4.20` on `b42ff10f0708`. Public readback verified the signature,
+both archives and Connector BUILD-IDENTITY. Manifest SHA-256 was
+`d770c790733e354d6e36ad01930071867d6b207951529b430240d5940f41feae`.
+Component 0.4.19 was retained for rollback. The legacy index stayed at 0.4.12.
+No Desktop app was published or installed. The running Connector on the M4 was unchanged.
+HG-283 entered pending verification. Device behavior and latency remained unverified.
 
 ## HG-270 Gateway 0.4.43 release preparation
 
