@@ -250,3 +250,11 @@ observation; loopback and fake-clock tests do not replace those checks.
 ### Optional congestion isolation (HG-244)
 
 Set `CONNECTOR_TRANSPORT_ISOLATION=1` only in an authorized pilot with a compatible enabled Gateway. The negotiated control socket carries probes and cancellation, with separate liveness for business. Local health is monitored independently, bulk producers share the per-Mac file budget, and a missed heartbeat degrades before rebuilding. Old Gateways select the original one-socket protocol. Full thresholds, limits, tests and rollout: [`HG_244_CONGESTION.md`](../docs/HG_244_CONGESTION.md).
+
+### HG-283 · Session read validators
+
+Only cross-profile list GETs and the newest 100-row history preview support conditional mobile
+reads. The list uses the upstream strong ETag when present. History hashes the final projected
+JSON with an hr1-prefixed tag. A hit sends a bodyless 304 over the tunnel after authorization
+and upstream lookup. It does not validate an expanded tool result or a previous page. No server
+cache or upstream schema change is required. See docs/SMOKE_TEST.md for mixed-version checks.

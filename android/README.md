@@ -1493,3 +1493,12 @@ states and a localized retry in the model picker, and preserves manual model/rea
 The full-screen new-chat window delegates IME and system-bar insets to the chat composer once.
 No default model is changed by these reads. See `../docs/ANDROID_SMOKE.md` for the remaining
 physical-device and vendor-keyboard acceptance checks.
+
+### HG-283 · Conditional session refresh
+
+An automatic check over readable chats stays silent. The 250 ms reveal timer starts only after
+a changed validator or different response has been observed. Each list page and the latest
+history preview can reuse an exact in-memory representation on 304. A missing validator keeps
+the ordinary GET path. The session owner, login generation, device, origin and query must match.
+A changed tail still goes through window merging and runtime reconciliation. See
+[device checks and local measurements](../docs/ANDROID_SMOKE.md#hg-283).

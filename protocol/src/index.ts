@@ -829,3 +829,21 @@ export function artifactFailure(code: ArtifactErrorCode) {
   const [summaryZh, summaryEn, retryable] = downloadErrors[code];
   return { error: { code, message: `${summaryZh} / ${summaryEn}`, summaryZh, summaryEn, retryable } };
 }
+
+/** Validators are scoped to two GET representations, never arbitrary tunnel headers. */
+export function sessionReadKind(method: string, path: string): "list" | "preview" | undefined {
+  if (method !== "GET" || !path.startsWith("/api/")) return;
+  const url = new URL(path, "http://local");
+  if (url.pathname === "/api/profiles/sessions") return "list";
+  if (/^\/api\/sessions\/[^/]+\/messages$/.test(url.pathname) &&
+      url.searchParams.get("hr_preview") === "1" && !url.searchParams.has("hr_full_message_id") &&
+      url.searchParams.get("order") === "latest" && url.searchParams.get("limit") === "100" &&
+      (url.searchParams.get("offset") ?? "0") === "0") return "preview";
+}
+
+export function sessionTag(method: string, path: string, value?: string | null): string | undefined {
+  if (!value || value.length > 80) return;
+  const kind = sessionReadKind(method, path);
+  if (kind === "list" && /^"[a-f0-9]{64}"$/.test(value)) return value;
+  if (kind === "preview" && /^"hr1-[a-f0-9]{64}"$/.test(value)) return value;
+}

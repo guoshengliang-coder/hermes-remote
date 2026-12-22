@@ -19,7 +19,9 @@ import com.hermes.client.data.auth.AccountSessionManager
 import com.hermes.client.data.auth.ConversationDeviceStore
 import com.hermes.client.domain.isRenderable
 import kotlinx.coroutines.CoroutineScope
+import com.hermes.client.data.network.SessionValidation
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,6 +50,11 @@ data class OlderHistoryPage(
     val added: Int,
 )
 
+internal class SessionChangeObserver(val changed: () -> Unit) :
+    kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<SessionChangeObserver>
+}
+
 class SessionRepository(
     private val rest: HermesRestApi,
     private val scope: CoroutineScope,
@@ -66,9 +73,16 @@ class SessionRepository(
      * unchanged; without this split [cachedSession] returned null for every messaging session,
      * which is why a bot conversation opened with no title and the profile's default model.
      */
-    @Volatile private var allSessionsCache: List<Session> = emptyList()
-    @Volatile private var allProfilesLoaded: Boolean = false
-    @Volatile private var allProfilesCacheRoute: String? = null
+    private class ListSnapshot(val route: String, val rows: List<Session>, val chatsLoaded: Boolean)
+    @Volatile private var listSnapshot: ListSnapshot? = null
+
+    private fun currentList() = listSnapshot?.takeIf { it.route == routeKey(accountSessions?.routingContext()) }
+
+    private fun requireRoute(route: String) {
+        if (routeKey(accountSessions?.routingContext()) != route) {
+            throw kotlinx.coroutines.CancellationException("Session list owner changed")
+        }
+    }
     private val _loadedSessionTokens = MutableStateFlow<Set<String>?>(null)
 
     /**
@@ -85,8 +99,9 @@ class SessionRepository(
 
     /** Serializes read-merge-write of a window: a tail merge and an older page can race. */
     private val windowLock = Mutex()
-    private val historyCache = object : LinkedHashMap<String, List<ChatMessage>>(12, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<ChatMessage>>?): Boolean =
+    private class MappedHistory(val window: TranscriptWindow, val messages: List<ChatMessage>)
+    private val historyCache = object : LinkedHashMap<String, MappedHistory>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MappedHistory>?): Boolean =
             size > 10
     }
 
@@ -97,7 +112,8 @@ class SessionRepository(
     // (measured 2026-09-03 in the gateway access log). Identical concurrent fetches now share one
     // round trip; sequential retries still issue a fresh request, which is what the "wait for
     // Hermes to commit the turn" reconciliation ladder depends on.
-    private val inFlightFetches = mutableMapOf<String, Deferred<*>>()
+    private class Fetch(val result: Deferred<*>, val changed: StateFlow<Boolean>)
+    private val inFlightFetches = mutableMapOf<String, Fetch>()
 
     /**
      * Runs [block] once per [key] while a call is in flight, handing every concurrent caller the
@@ -107,18 +123,50 @@ class SessionRepository(
      * aborted request. Each REST call carries its own deadline, so an entry cannot linger.
      */
     @Suppress("UNCHECKED_CAST")
-    private suspend fun <T> coalesced(key: String, fresh: Boolean = false, block: suspend () -> T): T {
-        val deferred = synchronized(inFlightFetches) {
-            inFlightFetches[key]?.takeUnless { fresh } ?: scope.async { block() }.also { started ->
-                inFlightFetches[key] = started
-                started.invokeOnCompletion {
-                    synchronized(inFlightFetches) {
-                        if (inFlightFetches[key] === started) inFlightFetches.remove(key)
+    private suspend fun <T> coalesced(
+        key: String,
+        fresh: Boolean = false,
+        validate: Boolean = false,
+        block: suspend () -> T,
+    ): T = kotlinx.coroutines.coroutineScope {
+        val login = accountSessions?.session?.value?.modelSyncGeneration
+        val fetchKey = "$login:$key"
+        val fetch = synchronized(inFlightFetches) {
+            inFlightFetches[fetchKey]?.takeUnless { fresh } ?: run {
+                val changed = MutableStateFlow(false)
+                val result = scope.async {
+                    if (accountSessions?.session?.value?.modelSyncGeneration != login) {
+                        throw kotlinx.coroutines.CancellationException("Login changed")
+                    }
+                    val batch = SessionValidation { changed.value = true }
+                    val value = if (validate) kotlinx.coroutines.withContext(batch) { block() } else block()
+                    if (accountSessions?.session?.value?.modelSyncGeneration != login) {
+                        throw kotlinx.coroutines.CancellationException("Login changed")
+                    }
+                    batch.commit()
+                    value
+                }
+                Fetch(result, changed).also { started ->
+                    inFlightFetches[fetchKey] = started
+                    result.invokeOnCompletion {
+                        synchronized(inFlightFetches) {
+                            if (inFlightFetches[fetchKey] === started) inFlightFetches.remove(fetchKey)
+                        }
                     }
                 }
             }
         }
-        return deferred.await() as T
+        // Notify every live waiter on its own dispatcher, including late joiners.
+        val onChanged = coroutineContext[SessionChangeObserver]?.changed
+        val monitor = if (onChanged == null) null else launch {
+            fetch.changed.first { it }
+            onChanged()
+        }
+        try {
+            fetch.result.await() as T
+        } finally {
+            monitor?.cancel()
+        }
     }
 
     companion object {
@@ -182,16 +230,16 @@ class SessionRepository(
     suspend fun listAllProfiles(): List<Session> {
         val context = accountSessions?.routingContext()
         val route = routeKey(context)
-        return coalesced("$LIST_ALL_KEY:$route") {
+        return coalesced("$LIST_ALL_KEY:$route", validate = true) {
+            requireRoute(route)
             val all = bindToRoute(
                 loadSessionPages(context, INTERNAL_SESSION_SOURCES),
                 context,
             ).filter { !it.archived && it.messageCount > 0 }
-            allSessionsCache = all
-            allProfilesCacheRoute = route
+            requireRoute(route)
             // Only this method sets the loaded flag: it is the Chats list's "finished loading"
             // gate, and botSessions() populating the same cache must not satisfy it.
-            allProfilesLoaded = true
+            listSnapshot = ListSnapshot(route, all, true)
             _loadedSessionTokens.value = all.sessionTokens()
             all.filter { it.isInteractive() }
         }
@@ -206,12 +254,13 @@ class SessionRepository(
         val context = accountSessions?.routingContext()
         val route = routeKey(context)
         return coalesced("$BOT_LIST_KEY:$route") {
+            requireRoute(route)
             val all = bindToRoute(
                 loadSessionPages(context, INTERNAL_SESSION_SOURCES),
                 context,
             ).filter { !it.archived && it.messageCount > 0 }
-            allSessionsCache = all
-            allProfilesCacheRoute = route
+            requireRoute(route)
+            listSnapshot = ListSnapshot(route, all, currentList()?.chatsLoaded == true)
             all
         }
     }
@@ -228,16 +277,10 @@ class SessionRepository(
         return cachedSession(sessionId, profile, deviceId)
     }
 
-    fun cachedAllProfiles(): List<Session> =
-        if (allProfilesCacheRoute == routeKey(accountSessions?.routingContext())) {
-            allSessionsCache.filter { it.isInteractive() }
-        } else {
-            emptyList()
-        }
+    fun cachedAllProfiles(): List<Session> = currentList()?.rows.orEmpty().filter { it.isInteractive() }
 
     /** Distinguishes a successfully loaded empty list from a list that has not been fetched yet. */
-    fun hasLoadedAllProfiles(): Boolean = allProfilesLoaded &&
-        allProfilesCacheRoute == routeKey(accountSessions?.routingContext())
+    fun hasLoadedAllProfiles(): Boolean = currentList()?.chatsLoaded == true
 
     /**
      * Read tokens for every session this process knows about, or null when nothing has been
@@ -251,15 +294,14 @@ class SessionRepository(
      * sessions are already gone by the time they land here, and those are correctly invisible.
      */
     fun cachedSessionTokens(): Set<String>? {
-        if (!hasLoadedAllProfiles()) return null
-        return allSessionsCache.sessionTokens()
+        return currentList()?.takeIf { it.chatsLoaded }?.rows?.sessionTokens()
     }
 
     private fun List<Session>.sessionTokens(): Set<String> =
         mapTo(HashSet()) { SessionReadStore.token(it.profile, it.id, it.deviceId) }
 
     fun cachedSession(sessionId: String, profile: String? = null, deviceId: String? = null): Session? =
-        allSessionsCache.takeIf { allProfilesCacheRoute == routeKey(accountSessions?.routingContext()) }?.firstOrNull {
+        currentList()?.rows?.firstOrNull {
             it.id == sessionId &&
                 (profile.isNullOrBlank() || it.profile == profile) &&
                 (deviceId.isNullOrBlank() || it.deviceId == deviceId)
@@ -305,11 +347,12 @@ class SessionRepository(
         excludeSources: Set<String>,
         archivedOnly: Boolean = false,
     ): List<Session> {
+        val initialRoute = routeKey(context)
         val rows = LinkedHashMap<Pair<String?, String>, Session>()
         var offset = 0
         var previousPage: List<Pair<String?, String>>? = null
         fun requireSameRoute() {
-            if (routeKey(context) != routeKey(accountSessions?.routingContext())) {
+            if (initialRoute != routeKey(accountSessions?.routingContext())) {
                 throw kotlinx.coroutines.CancellationException("Session list route changed")
             }
         }
@@ -363,7 +406,7 @@ class SessionRepository(
         profile: String? = null,
         deviceId: String? = null,
     ): List<ChatMessage> =
-        coalesced("$HISTORY_KEY_PREFIX${historyKey(sessionId, profile, deviceId)}") {
+        coalesced("$HISTORY_KEY_PREFIX${historyKey(sessionId, profile, deviceId)}", validate = true) {
             val key = historyKey(sessionId, profile, deviceId)
             // Only the newest page travels (HG-104). It is merged into what this device already
             // holds, so older rows loaded earlier — from disk or by scrolling up — are kept and
@@ -376,8 +419,14 @@ class SessionRepository(
             )
             val tail = TranscriptWindow.rowsOf(raw)
             windowLock.withLock {
-                commitWindow(key, TranscriptWindow.mergeTail(knownWindow(key), tail, TranscriptWindow.HISTORY_PAGE_SIZE), sessionId, profile, deviceId)
-            }.messages
+                requireHistoryOwner(key, sessionId, profile, deviceId)
+                val latest = TranscriptWindow.mergeTail(knownWindow(key), tail, TranscriptWindow.HISTORY_PAGE_SIZE)
+                // The held window can grow while the validated tail is in flight. Reuse only
+                // an exact complete window, and still restore local attachments and reconcile.
+                val cached = synchronized(historyCache) { historyCache[key] }
+                if (cached != null && cached.window == latest && cached.messages.none { it.files.isNotEmpty() }) cached.messages
+                else commitWindow(key, latest, sessionId, profile, deviceId).messages
+            }
         }
 
     /**
@@ -498,10 +547,10 @@ class SessionRepository(
         val raw = transcripts?.read(key) ?: return null
         val window = TranscriptWindow.fromStored(raw) ?: return null
         val loaded = runCatching { mapWindow(window, sessionId, profile, deviceId) }.getOrNull()
-        if (loaded.isNullOrEmpty()) return null
+        if (loaded.isNullOrEmpty() || key != historyKey(sessionId, profile, deviceId)) return null
         // The network may have answered first; a stored copy never replaces a fresher one.
         synchronized(windowCache) { if (!windowCache.containsKey(key)) windowCache[key] = window }
-        synchronized(historyCache) { if (!historyCache.containsKey(key)) historyCache[key] = loaded }
+        synchronized(historyCache) { if (!historyCache.containsKey(key)) historyCache[key] = MappedHistory(window, loaded) }
         return loaded
     }
 
@@ -518,8 +567,9 @@ class SessionRepository(
     private suspend fun commitWindow(key: String, window: TranscriptWindow, sessionId: String, profile: String?, deviceId: String?): Committed {
         val payload = window.payload()
         val loaded = restoreFiles(mapHistory(rest.parseMessages(payload)), sessionId, profile, deviceId)
+        requireHistoryOwner(key, sessionId, profile, deviceId)
         synchronized(windowCache) { windowCache[key] = window }
-        synchronized(historyCache) { historyCache[key] = loaded }
+        synchronized(historyCache) { historyCache[key] = MappedHistory(window, loaded) }
         // Persisting must not sit between the caller and its transcript: gzip plus a file
         // write is pure overhead on the path a screen is waiting on. The store's own budget
         // and failure handling make a dropped write a non-event.
@@ -553,14 +603,28 @@ class SessionRepository(
     }
 
     fun cachedHistory(sessionId: String, profile: String? = null, deviceId: String? = null): List<ChatMessage>? =
-        synchronized(historyCache) { historyCache[historyKey(sessionId, profile, deviceId)] }
+        synchronized(historyCache) { historyCache[historyKey(sessionId, profile, deviceId)]?.messages }
 
-    private fun historyKey(sessionId: String, profile: String?, deviceId: String?): String =
-        if (deviceId.isNullOrBlank()) {
+    // Old device-only disk keys have no verifiable owner. Refill rather than migrate them.
+    private fun cacheOwner(): String = accountSessions?.session?.value?.let {
+        listOf(it.baseUrl, it.accountId, it.modelSyncGeneration, it.deviceRouteMode.name)
+            .joinToString("") { part -> "${part.length}:$part" }
+    }.orEmpty()
+
+    private fun historyKey(sessionId: String, profile: String?, deviceId: String?): String {
+        val owner = cacheOwner()
+        if (accountSessions == null) return (deviceId?.takeIf { it.isNotBlank() }?.let { "$it/" } ?: "") +
             "${profile.orEmpty()}/$sessionId"
-        } else {
-            "$deviceId/${profile.orEmpty()}/$sessionId"
+        val device = deviceId ?: accountSessions.routingContext()?.deviceId
+        return "owned:$owner" + listOf(device.orEmpty(), profile.orEmpty(), sessionId)
+            .joinToString("") { part -> "${part.length}:$part" }
+    }
+
+    private fun requireHistoryOwner(key: String, sessionId: String, profile: String?, deviceId: String?) {
+        if (key != historyKey(sessionId, profile, deviceId)) {
+            throw kotlinx.coroutines.CancellationException("History owner changed")
         }
+    }
 
     fun currentDeviceId(): String? = accountSessions?.routingContext()?.deviceId
 
@@ -579,7 +643,7 @@ class SessionRepository(
     }
 
     private fun routeKey(context: AccountRoutingContext?): String =
-        context?.let { "${it.accountId}:${it.deviceId}" } ?: "legacy"
+        cacheOwner() + (context?.let { "${it.accountId}:${it.deviceId}" } ?: "legacy")
 
     private val archiveInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
