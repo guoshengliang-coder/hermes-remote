@@ -1,11 +1,43 @@
 # Desktop release channel
 
-## HG-283 component 0.4.20 release preparation
+## Connector component signing
 
-Pair Connector 0.1.23 with Node 22.23.2 for arm64. The owner authorized one local signing
-operation with the existing trusted key after verifying public key continuity. Use the
-components-only publisher, verify both public archives and retain 0.4.19 for rollback.
-Desktop and the legacy index remain unchanged.
+The internal Desktop app can use ad-hoc macOS code signing. Connector updates require an
+Ed25519 signature on the component manifest, verified against the public key trusted by
+installed clients. An unsigned Connector candidate alone cannot update those clients.
+
+Use the [protected GitHub environment](#github-environment) for normal signing. If the
+environment lacks the signing secret, check with the owner before using the original signing
+host. The HG-283 exception covered one publication only.
+
+1. **Locate the signer.** For HG-283 the signing host was the **M4 Mac mini**, identified
+   locally by the SSH alias `lgs-macmini`. “Local signing” means running the signer on that
+   host, even when release coordination runs on a MacBook. In the signing account's home,
+   the operator file follows `~/.hermes-go-operator-secrets/<key-id>-ed25519.pem`.
+   The verified key ID on 2026-12-22 was `desktop-internal-2026-a`. Confirm the host
+   identity and owner-only file access. SSH credentials serve a different purpose.
+2. **Verify trust before signing.** Read `DESKTOP_RELEASE_SIGNING_KEY_ID` and
+   `DESKTOP_RELEASE_SIGNING_PUBLIC_KEY` from the protected environment. Run
+   `scripts/verify-desktop-release-key-continuity.mjs` with Node, passing the public
+   HTTPS origin, ID, public key and proposed channel version. This checks the live indexes.
+   Separately derive the public key on the signing host and compare its raw Ed25519 bytes
+   (unpadded base64url) to the trusted value. Record only the match result. Stop on missing
+   inputs or mismatch. Never generate a replacement, copy the private key or log its contents.
+3. **Sign and verify.** With explicit authorization for that release, use the verified CI
+   archives and matching release scripts on the signing host. Follow the components-only
+   configuration in `.github/workflows/desktop-managed-release-package.yml`, pointing
+   `signing.privateKeyFile` at the existing protected file. The CI cleanup applies only to
+   its temporary copy. Never delete the persistent key. Run
+   `scripts/package-desktop-component-release-v2.mjs` there. Return only the signed
+   manifest and independently verify it against the original archives and trusted public
+   key with `scripts/verify-desktop-component-release-v2.mjs` before publication.
+   Keep private inputs out of the publisher. Retain all clean-main and public readback checks.
+
+## HG-283 component 0.4.20 published
+
+On 2026-12-22 the M4 signed the arm64 manifest for Connector 0.1.23 and Node 22.23.2.
+The [publication record](DEPLOYMENT.md#hg-283-publication) distinguishes the Connector
+build commit from the publication tag. The previous component index was 0.4.19.
 
 ## HG-271 component 0.4.19 release preparation
 
