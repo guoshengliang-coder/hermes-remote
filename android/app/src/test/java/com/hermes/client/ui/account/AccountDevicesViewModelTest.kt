@@ -175,6 +175,25 @@ class AccountDevicesViewModelTest {
         coVerify(exactly = 0) { api.probeSingleBinding(any(), any()) }
     }
 
+    @Test fun multipleDevicesRestoreTheCloudDefaultWithoutRewritingIt() = runTest(dispatcher) {
+        val api = mockk<AccountApi>()
+        val store = MemoryAccountStore(accountSession())
+        val manager = AccountSessionManager(store, api)
+        val chat = mockk<ChatRepository>(relaxed = true)
+        val cloudDefault = device("mac-default").copy(isDefault = true)
+        coEvery { api.devices(any(), any()) } returns AccountDevicesResponseDto(
+            listOf(device("mac-other"), cloudDefault), 3,
+        )
+        coEvery { api.probeDevice(any(), any(), "mac-default") } returns Unit
+
+        AccountDevicesViewModel(api, store, manager, mockk<CredentialStore>(relaxed = true), chat)
+        runCurrent()
+
+        assertEquals("mac-default", manager.session.value?.selectedDeviceId)
+        coVerify(exactly = 1) { api.probeDevice(any(), any(), "mac-default") }
+        coVerify(exactly = 0) { api.selectDefaultDevice(any(), any(), any(), any()) }
+    }
+
     @Test fun multipleAvailableDevicesRequireAnExplicitChoice() = runTest(dispatcher) {
         val api = mockk<AccountApi>()
         val store = MemoryAccountStore(accountSession())

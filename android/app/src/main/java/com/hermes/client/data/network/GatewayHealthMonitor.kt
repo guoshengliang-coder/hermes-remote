@@ -367,6 +367,7 @@ class GatewayHealthMonitor(
         } catch (e: HermesApiException) {
             val explicit = connectionProbeError(e.errorCode)
             when {
+                e.code == 401 && api.hasRecoverableAccountAccess() -> { causes += "HTTP_401"; null }
                 explicit != null -> GatewayHealth.GatewayUnreachable(explicit.code.value)
                 e.code == 401 -> GatewayHealth.GatewayUnreachable(AppErrorCode.ACCOUNT_SESSION_EXPIRED.value)
                 e.code == 0 -> GatewayHealth.Unknown
@@ -374,7 +375,8 @@ class GatewayHealthMonitor(
             }
         } catch (e: AccountApiException) {
             val explicit = connectionProbeError(e.errorCode)
-            if (explicit != null) GatewayHealth.GatewayUnreachable(explicit.code.value)
+            if (e.statusCode == 401 && api.hasRecoverableAccountAccess()) { causes += "HTTP_401"; null }
+            else if (explicit != null) GatewayHealth.GatewayUnreachable(explicit.code.value)
             else if (e.statusCode == 401) GatewayHealth.GatewayUnreachable(AppErrorCode.ACCOUNT_SESSION_EXPIRED.value)
             else { causes += "HTTP_${e.statusCode}"; null }
         } catch (e: TimeoutCancellationException) {

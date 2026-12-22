@@ -65,6 +65,7 @@ internal fun accountWebSocketEndpoint(account: AccountConnection): GatewayWebSoc
         bearerToken = account.bearer,
         accountDeviceId = account.deviceId,
         accountId = account.accountId,
+        accountLogin = account.login,
     )
 }
 
@@ -134,8 +135,16 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideAccountApi(@AccountHttpClient client: OkHttpClient, json: Json): AccountApi =
-        AccountApi(client, json)
+    fun provideAccountApi(
+        @AccountHttpClient client: OkHttpClient,
+        json: Json,
+        sessions: dagger.Lazy<AccountSessionManager>,
+    ): AccountApi = AccountApi(
+        client.newBuilder()
+            .addInterceptor(com.hermes.client.data.network.AccountAccessInterceptor({ sessions.get() }, json))
+            .build(),
+        json,
+    )
 
     @Provides
     @Singleton
@@ -213,6 +222,15 @@ object AppModule {
         json = json,
         scope = scope,
         onAccountHandshakeRejected = accountSessions::handleTransportHandshakeRejection,
+        recoverAccountHandshake = { status, endpoint ->
+            val login = endpoint.accountLogin
+            val bearer = endpoint.bearerToken
+            if (login == null || bearer == null) false
+            else if (status == 404) {
+                accountSessions.handleDeviceRejection(login, endpoint.accountDeviceId)
+                false
+            } else accountSessions.recoverAccessToken(login, bearer, null) != null
+        },
         // Every socket uses the current account bearer and selected Mac; local gates stop reconnect.
         wsEndpointProvider = {
             when (accountSessions.transportMode()) {

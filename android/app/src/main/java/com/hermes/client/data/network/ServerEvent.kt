@@ -14,6 +14,7 @@ data class ServerEvent(
     val sessionId: String?,
     val payload: JsonObject,
     val payloadIsObject: Boolean = true,
+    val runtimeHandle: String? = null,
 ) {
     companion object {
         fun from(params: JsonObject): ServerEvent {
@@ -28,7 +29,9 @@ data class ServerEvent(
                 payload["session_id"], params["session_id"],
                 payload["sessionId"], params["sessionId"],
             ).firstNotNullOfOrNull { (it as? JsonPrimitive)?.contentOrNull?.ifBlank { null } }
-            return ServerEvent(type, sessionId, payload, type != "gateway.ready" || params["payload"] is JsonObject)
+            val handle = if (type == "session.info") (params["session_id"] as? JsonPrimitive)
+                ?.takeIf { it.isString }?.content else null
+            return ServerEvent(type, sessionId, payload, type != "gateway.ready" || params["payload"] is JsonObject, handle)
         }
     }
 }

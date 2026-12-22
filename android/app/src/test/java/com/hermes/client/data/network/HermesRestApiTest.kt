@@ -338,6 +338,71 @@ class HermesRestApiTest {
         assertEquals(1, server.requestCount)
     }
 
+    @Test fun expiredResourceBearerRefreshesAndRetriesTheRead() = runTest {
+        val server = serverRule.server
+        val store = MemoryAccountStore(AccountSession(
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            accountId = "account-1",
+            installationId = "installation-1",
+            installationDisplayName = "Pixel",
+            accessToken = "hga_old",
+            accessExpiresAt = "2099-01-01T00:00:00Z",
+            refreshToken = "hgr_old",
+            refreshExpiresAt = "2099-02-01T00:00:00Z",
+            selectedDeviceId = "mac-1",
+        ))
+        val manager = AccountSessionManager(store, AccountApi(testHttpClient(), json))
+        val api = HermesRestApi(testHttpClient(), json, manager, testHttpClient())
+        server.enqueue(MockResponse.Builder().code(401).body(
+            """{"error":{"code":"HR-AUTH-003","message":"expired","retryable":false,"recoveryAction":"sign_in"}}""",
+        ).build())
+        server.enqueue(MockResponse.Builder().body("""{
+            "session":{"accessToken":"hga_new","accessExpiresAt":"2099-01-01T00:00:00Z",
+            "refreshToken":"hgr_new","refreshExpiresAt":"2099-02-01T00:00:00Z"}
+        }""").build())
+        server.enqueue(MockResponse.Builder().body("""{"sessions":[],"total":0}""").build())
+
+        api.sessions(limit = 20, offset = 0)
+
+        assertEquals("Bearer hga_old", server.takeRequest().headers["Authorization"])
+        assertEquals("/v2/auth/refresh", server.takeRequest().target)
+        assertEquals("Bearer hga_new", server.takeRequest().headers["Authorization"])
+        assertFalse(manager.requiresAccountReauthentication())
+    }
+
+    @Test fun rejectedWriteMayRefreshButIsNeverReplayed() {
+        val server = serverRule.server
+        val store = MemoryAccountStore(AccountSession(
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            accountId = "account-1",
+            installationId = "installation-1",
+            installationDisplayName = "Pixel",
+            accessToken = "hga_old",
+            accessExpiresAt = "2099-01-01T00:00:00Z",
+            refreshToken = "hgr_old",
+            refreshExpiresAt = "2099-02-01T00:00:00Z",
+            selectedDeviceId = "mac-1",
+        ))
+        val manager = AccountSessionManager(store, AccountApi(testHttpClient(), json))
+        val client = testHttpClient().newBuilder()
+            .addInterceptor(AccountAccessInterceptor({ manager }, json)).build()
+        server.enqueue(MockResponse.Builder().code(401).build())
+        server.enqueue(MockResponse.Builder().body("""{
+            "session":{"accessToken":"hga_new","accessExpiresAt":"2099-01-01T00:00:00Z",
+            "refreshToken":"hgr_new","refreshExpiresAt":"2099-02-01T00:00:00Z"}
+        }""").build())
+        val request = okhttp3.Request.Builder().url(server.url("/write"))
+            .header("Authorization", "Bearer hga_old")
+            .post(okhttp3.RequestBody.EMPTY).build()
+
+        client.newCall(request).execute().use { assertEquals(401, it.code) }
+
+        assertEquals(2, server.requestCount)
+        assertEquals("/write", server.takeRequest().target)
+        assertEquals("/v2/auth/refresh", server.takeRequest().target)
+        assertEquals("hga_new", manager.session.value?.accessToken)
+    }
+
     @Test fun accountRestInvalidSessionClearsLocalSessionButRecentAuthFailureDoesNot() = runTest {
         val server = serverRule.server
         val accountStore = MemoryAccountStore(

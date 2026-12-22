@@ -1,5 +1,22 @@
 # Android 待设备验证清单
 
+## HG-279 / HG-280 — 聊天恢复与首发模型（待真机验证）
+
+1. HONOR PNM-AN10 上用隔离账号让登录过期，制造并发续期超时，切换两个聊天并返回。
+   缓存仍可读，下载列表只显示本账号、安装和 Mac 的任务。退出或换账号后旧任务不可见。
+   恢复网络后重新下载，验证正常鉴权，撤销登录后不能下载。
+2. 在获准的隔离 Hermes 环境将默认模型与手选模型设为不同值，延迟启动，首发带附件。
+   对照首轮实际执行记录，应仅收到一次、使用手选模型。重进和刷新后检查模型标签及选择器；
+   再次切换后复查，角色默认值保持原样。普通首发无需等待模型事件。
+3. 分别模拟费用确认后取消、延后、旧端缺少运行信息、切换回执先于实际切换、重连换句柄。
+   未确认时不能发出，核对 HR-MODEL-005 和消息、附件保留。重启后核实选择再重试，仅提交一次。
+   已经发出但回执不明时保持原有投递待核对提示，禁止自动重发。
+4. API 37 的 ChatRecoveryDeviceTest 只覆盖 Compose 归属切换和模拟运行信号，不能替代上述真实网络与上游验证。
+
+## HG-278 — 休眠后的账号续期与默认 Mac
+
+使用隔离测试账号，在 HONOR 报告机型和 VPN 条件下让 App 停在后台超过 15 分钟，再恢复访问。核对正常 HTTPS 读取和 WebSocket 恢复、没有错误的重登提示，以及中断网络后可重试。两台手机用同账号登录并核对云端默认 Mac 自动连接，验证默认离线、被撤销和无默认多设备的选设备行为。用测试账号撤销一台手机权限，确认真实撤销正常要求重登。检查诊断仅包含错误码和恢复阶段。
+
 ## HG-253 — 默认项目根路径副行（待真机验证）
 
 L1 覆盖根路径识别、默认路径持久化、项目归属和共用副行的主题/大字号布局；本机无连接真机。
@@ -1233,3 +1250,44 @@ Gateway 发送结果与 Android 回包诊断的连接 ID、RPC ID 是否一致�
 在电脑端新增和改名会话，再返回已有结果的 Android 会话列表。慢请求在列表顶边出现细线，
 原标题和滚动位置保留。验证暖空列表、快速刷新、补读、失败后清除、切换 Mac、浅暗主题、
 关闭动画及 TalkBack 的进度语义。真实设备和电脑端联动需实机验证。
+
+## HG-277 — background connection service timeout
+
+On an Android 15+ test device, preferably the original HONOR on Android 17, shorten
+the dataSync quota using the Android Developers foreground service timeout test
+procedure. Start a tracked run, put the app in the background, and confirm the
+connection service's persistent notification disappears on timeout. Check Logcat
+for `ForegroundServiceDidNotStopInTimeException`. Existing session notifications
+must remain. Verify periodic inbox sync can run afterward. Android schedules the job
+on a 15-minute cadence and may defer it. Reopen the app and
+confirm live state resumes. Try a quick background/foreground switch and the Quick
+Settings notification tile. With the original quota restored, also verify the app
+falls back after five hours of continuous background service and does not restart
+it until the app returns to the foreground.
+
+On Android 14 and during a normal short background run on Android 15+, confirm
+live monitoring, completion notifications and return to chat still work.
+
+## HG-282 and HG-281 — overnight service cutoff and weak-network chat entry
+
+On a disposable API 35+ emulator, save the current activity_manager
+`data_sync_fgs_timeout_duration`, temporarily set it to 6000 ms, then run
+`GatewayTimeoutDeviceTest` with instrumentation argument `shortQuota=true`.
+Restore the original setting (delete the override if previously unset) even on failure.
+Confirm ActivityManager logged the dataSync timeout followed by a stop for
+GatewayConnectionService, the process survived, and another start was refused.
+This exercises the real callback separately from the five-hour alarm.
+
+On each available vendor phone, especially HONOR PNM-AN10, leave an active chat
+backgrounded with the screen off overnight. Check the elapsed wakeup is armed once,
+the service card disappears, session cards remain and periodic inbox sync can take over.
+Compare service and system logs on wake. Record any OEM deferral. Repeat with a
+foreground return before the deadline and a new run. The old alarm must not stop it.
+Repeat the short run, tile and power-saving checks above.
+
+With a synthetic account due for refresh, interrupt the network during reconnect and
+open an existing chat while the inbox is also refreshing. Cached content and Back
+must work. No unverified download task should appear. Restore connectivity and
+check progress returns for the matching Mac only. Repeat while changing account,
+changing Mac, leaving the screen and revoking the login. Check that no stale task
+appears, transfers still require authorization and no prompt is resubmitted.

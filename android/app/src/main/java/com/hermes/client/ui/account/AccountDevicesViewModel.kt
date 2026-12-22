@@ -142,6 +142,7 @@ class AccountDevicesViewModel @Inject constructor(
     private var challengeTimerJob: Job? = null
     private var accountDeletionTimerJob: Job? = null
     private var retryDevice: AccountDeviceDto? = null
+    private var retryCloudDefault = false
     private val pendingAtLaunch = store.loadPendingEmailChallenge()
     private val timingAtLaunch = pendingAtLaunch?.let { emailChallengeTiming(it, clock.now()) }
     private val pendingDeletionAtLaunch = store.loadPendingAccountDeletion()
@@ -208,7 +209,7 @@ class AccountDevicesViewModel @Inject constructor(
     }
 
     fun refresh() = viewModelScope.launch {
-        if (_state.value.busy) return@launch
+        if (_state.value.busy || _state.value.selectingDeviceId != null) return@launch
         _state.value = _state.value.copy(busy = true, error = null, session = sessions.session.value)
         if (store.accountDeletionCommitted()) {
             showAccountDeletionCommitted()
@@ -341,28 +342,33 @@ class AccountDevicesViewModel @Inject constructor(
     }
 
     fun useDevice(device: AccountDeviceDto) = viewModelScope.launch {
-        if (_state.value.selectingDeviceId != null) return@launch
+        if (_state.value.selectingDeviceId != null || _state.value.busy) return@launch
         activateDevice(device, _state.value.deviceRouteMode)
     }
 
-    private suspend fun activateDevice(device: AccountDeviceDto, routeMode: AccountDeviceRouteMode) {
+    private suspend fun activateDevice(
+        device: AccountDeviceDto,
+        routeMode: AccountDeviceRouteMode,
+        restoreCloudDefault: Boolean = false,
+    ) {
+        val current = sessions.session.value ?: return
         retryDevice = device
+        retryCloudDefault = restoreCloudDefault
         _state.value = _state.value.copy(selectingDeviceId = device.deviceId, error = null)
         try {
-            val current = sessions.session.value ?: return
-            val bearer = sessions.accessToken() ?: return
+            val bearer = sessions.accessToken(current.modelSyncGeneration) ?: return
             val selected = when (routeMode) {
                 AccountDeviceRouteMode.SINGLE_BINDING -> {
                     api.probeSingleBinding(current.baseUrl, bearer)
                     device.copy(isDefault = true)
                 }
                 AccountDeviceRouteMode.EXPLICIT_DEVICE -> {
-                    api.selectDefaultDevice(current.baseUrl, bearer, device.deviceId).also {
+                    (if (restoreCloudDefault) device else api.selectDefaultDevice(current.baseUrl, bearer, device.deviceId)).also {
                         api.probeDevice(current.baseUrl, bearer, it.deviceId)
                     }
                 }
             }
-            sessions.selectDevice(selected, routeMode)
+            if (!sessions.selectDevice(selected, routeMode, current.modelSyncGeneration)) return
             _state.value = _state.value.copy(
                 session = sessions.session.value,
                 devices = _state.value.devices.map {
@@ -375,7 +381,7 @@ class AccountDevicesViewModel @Inject constructor(
             retryDevice = null
             chat.reconnect()
         } catch (error: AccountApiException) {
-            handleAuthenticatedAccountError(error, device.deviceId)
+            handleAuthenticatedAccountError(current, error, device.deviceId)
             showError(error, AccountRetryAction.SELECT_DEVICE)
         } catch (_: Exception) {
             showError(
@@ -476,7 +482,7 @@ class AccountDevicesViewModel @Inject constructor(
     ) {
         setAccountDeletionState(prior.copy(busy = true, error = null))
         try {
-            val bearer = sessions.accessToken() ?: run {
+            val bearer = sessions.accessToken(current.modelSyncGeneration) ?: run {
                 showAccountDeletionError("HR-AUTH-003", false, AccountDeletionStage.CONFIRMING)
                 return
             }
@@ -502,7 +508,7 @@ class AccountDevicesViewModel @Inject constructor(
             applyAccountDeletionTiming(pending)
             startAccountDeletionTimer()
         } catch (error: AccountApiException) {
-            handleAuthenticatedAccountError(error, rejectedDeviceId = null)
+            handleAuthenticatedAccountError(current, error, rejectedDeviceId = null)
             showAccountDeletionError(error.errorCode, error.retryable, AccountDeletionStage.CONFIRMING)
         } catch (_: Exception) {
             showAccountDeletionError("HR-ACCOUNT-002", true, AccountDeletionStage.CONFIRMING)
@@ -518,7 +524,7 @@ class AccountDevicesViewModel @Inject constructor(
         ) return@launch
         setAccountDeletionState(deletion.copy(busy = true, error = null))
         try {
-            val bearer = sessions.accessToken() ?: run {
+            val bearer = sessions.accessToken(current.modelSyncGeneration) ?: run {
                 showAccountDeletionError("HR-AUTH-003", false, AccountDeletionStage.CONFIRMING)
                 return@launch
             }
@@ -553,7 +559,7 @@ class AccountDevicesViewModel @Inject constructor(
             if (error.errorCode == "HR-AUTH-006" || error.errorCode == "HR-AUTH-009") {
                 invalidateAccountDeletionProof(error.errorCode)
             } else {
-                handleAuthenticatedAccountError(error, rejectedDeviceId = null)
+                handleAuthenticatedAccountError(current, error, rejectedDeviceId = null)
                 showAccountDeletionError(error.errorCode, error.retryable, AccountDeletionStage.CODE_SENT)
             }
         } catch (_: Exception) {
@@ -586,7 +592,7 @@ class AccountDevicesViewModel @Inject constructor(
                 "HR-ACCOUNT-012" -> finishAccountDeletion()
                 "HR-AUTH-006", "HR-AUTH-009" -> invalidateAccountDeletionProof(error.errorCode)
                 else -> {
-                    handleAuthenticatedAccountError(error, rejectedDeviceId = null)
+                    handleAuthenticatedAccountError(current, error, rejectedDeviceId = null)
                     if (sessions.session.value != null) {
                         showAccountDeletionError(
                             error.errorCode,
@@ -657,7 +663,9 @@ class AccountDevicesViewModel @Inject constructor(
             AccountRetryAction.SEND_CODE -> sendCode()
             AccountRetryAction.RESEND_CODE -> resendCode()
             AccountRetryAction.VERIFY_CODE -> verifyCode()
-            AccountRetryAction.SELECT_DEVICE -> retryDevice?.let(::useDevice) ?: refresh()
+            AccountRetryAction.SELECT_DEVICE -> {
+                if (retryCloudDefault) refresh() else retryDevice?.let(::useDevice) ?: refresh()
+            }
         }
     }
 
@@ -714,7 +722,7 @@ class AccountDevicesViewModel @Inject constructor(
             // Account deletion is an account-level capability. Keep it usable even if the
             // independent remote-device listing is temporarily unavailable.
             _state.value = _state.value.copy(accountDeletionEnabled = accountDeletionEnabled)
-            val bearer = sessions.accessToken() ?: return
+            val bearer = sessions.accessToken(current.modelSyncGeneration) ?: return
             val routeMode = when {
                 capabilities == null -> current.deviceRouteMode
                 capabilities.binding.supportsDeviceSelection -> AccountDeviceRouteMode.EXPLICIT_DEVICE
@@ -736,12 +744,13 @@ class AccountDevicesViewModel @Inject constructor(
                     )
                 }
             }
+            if (!sessions.isRequestLoginCurrent(current.modelSyncGeneration)) return
             val selectedId = sessions.session.value?.selectedDeviceId
             val selectedDeviceWasRemoved = selectedId != null && response.items.none { it.deviceId == selectedId }
             val selectedDevice = response.items.firstOrNull { it.deviceId == selectedId }
             val routeModeChanged = selectedDevice != null && current.deviceRouteMode != routeMode
             if (selectedDeviceWasRemoved) {
-                sessions.clearDeviceSelection()
+                sessions.clearDeviceSelection(current.modelSyncGeneration)
             }
             _state.value = _state.value.copy(
                 stage = AccountStage.SIGNED_IN,
@@ -753,12 +762,14 @@ class AccountDevicesViewModel @Inject constructor(
                 accountDeletionEnabled = accountDeletionEnabled,
                 busy = false,
             )
-            // One available Mac is unambiguous and should connect without an extra tap. With
-            // multiple owned/shared Macs, the user must choose explicitly. Re-read the local
-            // selection after revocation cleanup: using the stale pre-refresh id here left a sole
-            // replacement Mac unselected until the user tapped Refresh/Use.
-            if (sessions.session.value?.selectedDeviceId == null && response.items.size == 1) {
-                activateDevice(response.items.single(), routeMode)
+            val cloudDefault = if (selectedId == null && routeMode == AccountDeviceRouteMode.EXPLICIT_DEVICE) {
+                response.items.singleOrNull { it.isDefault }
+            } else null
+            val automaticDevice = cloudDefault ?: response.items.singleOrNull()
+            if (sessions.session.value?.selectedDeviceId == null && automaticDevice != null &&
+                _state.value.selectingDeviceId == null
+            ) {
+                activateDevice(automaticDevice, routeMode, restoreCloudDefault = cloudDefault != null)
                 // If the replacement itself failed, retire the now-invalid old socket. A successful
                 // activation already reconnects exactly once to the replacement.
                 if (selectedDeviceWasRemoved && sessions.session.value?.selectedDeviceId == null) {
@@ -775,7 +786,7 @@ class AccountDevicesViewModel @Inject constructor(
                 emptyDevicePollJob = null
             }
         } catch (error: AccountApiException) {
-            handleAuthenticatedAccountError(error, rejectedDeviceId = null)
+            handleAuthenticatedAccountError(current, error, rejectedDeviceId = null)
             showError(error, AccountRetryAction.REFRESH)
         } catch (_: Exception) {
             showError(
@@ -792,10 +803,17 @@ class AccountDevicesViewModel @Inject constructor(
         ?: DEFAULT_REMOTE_GATEWAY_URL
 
     /** Account-control errors use the same session/device recovery as Hermes REST responses. */
-    private fun handleAuthenticatedAccountError(error: AccountApiException, rejectedDeviceId: String?) {
+    private fun handleAuthenticatedAccountError(
+        current: AccountSession,
+        error: AccountApiException,
+        rejectedDeviceId: String?,
+    ) {
+        if (sessions.session.value != null && !sessions.isRequestLoginCurrent(current.modelSyncGeneration)) return
         val beforeMode = sessions.transportMode()
         val beforeRoute = sessions.transportRoutingContext()?.deviceId
-        sessions.handleRestRejection(error.statusCode, error.errorCode, rejectedDeviceId)
+        sessions.handleRestRejection(
+            error.statusCode, error.errorCode, rejectedDeviceId, current.modelSyncGeneration, current.accessToken,
+        )
         val afterMode = sessions.transportMode()
         val afterRoute = sessions.transportRoutingContext()?.deviceId
         when {

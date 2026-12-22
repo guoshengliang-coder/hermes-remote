@@ -19,6 +19,7 @@ class FakeUnsentSnapshot(
     var removeFailure: Exception? = null
     var acknowledgeGate: kotlinx.coroutines.Deferred<Unit>? = null
     var removeGate: kotlinx.coroutines.Deferred<Unit>? = null
+    var modelFailureWriteGate: kotlinx.coroutines.Deferred<Unit>? = null
     var saves = 0
         private set
 
@@ -38,8 +39,13 @@ class FakeUnsentSnapshot(
     }
 
     override suspend fun save(record: UnsentRecord) {
+        if (record.code == "HR-MODEL-005") modelFailureWriteGate?.await()
         saves++
         records.value = putUnsent(records.value, record)
+    }
+
+    override suspend fun updateFirstModel(token: String, accountId: String, provider: String, model: String) {
+        records.value = records.value.map { it.withFirstModel(token, accountId, provider, model) }
     }
 
     override suspend fun clear(token: String) {

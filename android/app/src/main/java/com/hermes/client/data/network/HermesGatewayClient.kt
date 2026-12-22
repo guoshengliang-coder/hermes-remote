@@ -75,6 +75,7 @@ data class GatewayWebSocketEndpoint(
     val bearerToken: String? = null,
     val accountDeviceId: String? = null,
     val accountId: String? = null,
+    val accountLogin: String? = null,
 )
 
 data class BackoffPolicy(
@@ -98,6 +99,7 @@ open class HermesGatewayClient(
     private val accountOkHttp: OkHttpClient? = null,
     /** Called only for terminal account-mode WebSocket handshake responses. */
     private val onAccountHandshakeRejected: (Int, String?) -> Unit = { _, _ -> },
+    private val recoverAccountHandshake: (suspend (Int, GatewayWebSocketEndpoint) -> Boolean)? = null,
     /**
      * How long a socket may sit open without `gateway.ready` before it is torn down and retried
      * (HG-19). Injectable so tests do not have to wait out the real value.
@@ -205,8 +207,9 @@ open class HermesGatewayClient(
     // race a manual reconnectNow() into two live sockets.
     private val generation = AtomicInteger(0)
     private val recentCreateCalls = LinkedHashMap<Long, Pair<Int, String>>()
-    /** Only the first unanswered RPC on a socket may replace that socket. */
+    internal val liveModels = LiveSessionModels()
     internal val connectionGeneration: Int get() = generation.get()
+    /** Only the first unanswered RPC on a socket may replace that socket. */
     private val recoveredTimeoutGeneration = AtomicInteger(-1)
 
     init {
@@ -455,6 +458,7 @@ open class HermesGatewayClient(
     protected fun openSocket(
         trigger: ConnectionRecoveryTrigger = ConnectionRecoveryTrigger.AUTOMATIC,
         expectedGeneration: Int? = null,
+        accountRefreshAttempted: Boolean = false,
     ) {
         val gen = synchronized(lifecycleLock) {
             // A backoff can pass its outer guard just before a manual recovery wins this lock.
@@ -573,7 +577,7 @@ open class HermesGatewayClient(
             }
             ws = socketClient.newWebSocket(
                 request,
-                makeListener(gen, hasBearerToken, endpoint.accountDeviceId, endpoint.accountId),
+                makeListener(gen, hasBearerToken, endpoint, accountRefreshAttempted),
             )
         }
     }
@@ -607,8 +611,8 @@ open class HermesGatewayClient(
     private fun makeListener(
         gen: Int,
         accountTransport: Boolean,
-        accountDeviceId: String?,
-        accountId: String?,
+        endpoint: GatewayWebSocketEndpoint,
+        accountRefreshAttempted: Boolean,
     ) = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             // Do NOT set state to Connected here. Wait for gateway.ready event.
@@ -673,6 +677,10 @@ open class HermesGatewayClient(
                         // frame may already be a resume answer that needs to know.
                         if (call?.method == ServerRequests.CAPABILITIES_METHOD) serverRequestsState = "advertised"
                         if (call?.method == ServerRequests.RESUME_METHOD) {
+                            val result = msg.result as? JsonObject
+                            val info = result?.get("info") as? JsonObject
+                            val handle = (result?.get("session_id") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                            if (info != null) liveModels.accept(gen, handle, info)
                             onResumeAnswered(webSocket, msg.result, resumeWindows.remove(msg.id).orEmpty())
                         }
                         call?.deferred?.complete(msg.result)
@@ -707,7 +715,7 @@ open class HermesGatewayClient(
                                 // socket resumes before advertising would have its questions withdrawn.
                                 advertiseServerRequests(webSocket, gen)
                                 archiveMode = if (msg.event.payloadIsObject) sessionArchiveMode(msg.event.payload) else SessionArchiveMode.UNKNOWN
-                                readySocket = ReadySocket(gen, accountDeviceId, accountId, webSocket)
+                                readySocket = ReadySocket(gen, endpoint.accountDeviceId, endpoint.accountId, webSocket)
                                 _state.value = ConnectionState.Connected
                                 readyGate.complete(Unit)
                                 ConnectionRecoveryTrace.finish(recoveryCycle)
@@ -719,6 +727,9 @@ open class HermesGatewayClient(
                         // tool calls, and lifecycle around a failure like "message not found".
                         if (msg.event.type !in STREAMING_DELTAS) {
                             DebugLog.log("ws", "event ${msg.event.type} session=${msg.event.sessionId ?: "-"}")
+                        }
+                        if (msg.event.type == "session.info") {
+                            liveModels.accept(gen, msg.event.runtimeHandle, msg.event.payload)
                         }
                         if (eventQueue.trySend(msg.event).isFailure) {
                             DebugLog.log("ws", "event queue overflow; reconnecting for history resync")
@@ -759,9 +770,27 @@ open class HermesGatewayClient(
             }
             val terminalAccountRejection = accountTransport && isTerminalAccountHandshakeStatus(status)
             if (terminalAccountRejection) {
-                runCatching { onAccountHandshakeRejected(requireNotNull(status), accountDeviceId) }
-                    .onFailure { DebugLog.log("ws", "account rejection handler failed: ${it.javaClass.simpleName}") }
+                val recover = recoverAccountHandshake
+                val rejection = requireNotNull(status)
+                if (recover == null) {
+                    runCatching { onAccountHandshakeRejected(rejection, endpoint.accountDeviceId) }
+                        .onFailure { DebugLog.log("ws", "account rejection handler failed: ${it.javaClass.simpleName}") }
+                }
                 onSocketClosed(gen, "account handshake rejected ($status)", retry = false)
+                if (recover != null && (rejection == 404 || !accountRefreshAttempted)) {
+                    scope.launch {
+                        if (gen != generation.get() || manuallyClosed) return@launch
+                        val recovered = try {
+                            recover(rejection, endpoint)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            DebugLog.log("ws", "account handshake recovery unavailable: ${error.javaClass.simpleName}")
+                            false
+                        }
+                        if (recovered) openSocket(expectedGeneration = gen, accountRefreshAttempted = true)
+                    }
+                }
             } else if (accountTransport && classificationPending) {
                 DebugLog.log("recovery", "cycle=$recoveryCycle phase=classification-stopped http=${status ?: 0}")
                 onSocketClosed(gen, "account authorization classification failed", retry = false)

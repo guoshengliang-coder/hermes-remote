@@ -524,7 +524,7 @@ class StartupViewModel @Inject constructor(
         rest.gatewayStatus()
         GatewayProbeResult.Reachable
     } catch (error: com.hermes.client.data.network.AccountApiException) {
-        if (error.statusCode == 401 || error.errorCode in ACCOUNT_SESSION_FAILURE_CODES) {
+        if (accountSessions?.requiresAccountReauthentication() == true) {
             GatewayProbeResult.Unauthorized(error.statusCode)
         } else {
             GatewayProbeResult.ServerFailure(error.statusCode, error.errorCode)
@@ -533,11 +533,12 @@ class StartupViewModel @Inject constructor(
         when (error.code) {
             401, 403 -> if (error.errorCode == "HR-ACCOUNT-001") {
                 GatewayProbeResult.ServerFailure(error.code, error.errorCode)
-            } else {
+            } else if (accountSessions?.requiresAccountReauthentication() == true) {
                 GatewayProbeResult.Unauthorized(error.code)
+            } else {
+                GatewayProbeResult.Unreachable("Account access recovery unavailable")
             }
             404 -> if (error.errorCode == "HR-BIND-011") {
-                accountSessions?.clearDeviceSelection()
                 GatewayProbeResult.AccountDeviceUnavailable(error.errorCode)
             } else {
                 GatewayProbeResult.InvalidEndpoint(error.code)
@@ -585,7 +586,6 @@ class StartupViewModel @Inject constructor(
     }
 
     internal companion object {
-        private val ACCOUNT_SESSION_FAILURE_CODES = setOf("HR-AUTH-003", "HR-AUTH-004", "HR-AUTH-005")
         // A dropped socket is normally self-healing: HermesGatewayClient reconnects on its own
         // 500ms→10s backoff. Waiting out that first window before running a recovery pass means a
         // routine blip costs nothing at all — no /api/status probe, no destination recovery, no

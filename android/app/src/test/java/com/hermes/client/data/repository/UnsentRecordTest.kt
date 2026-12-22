@@ -10,6 +10,16 @@ import org.junit.Test
  * detail that drifted.
  */
 class UnsentRecordTest {
+    @Test fun explicitReselectionChangesOnlyRetryableFirstTurnsForTheSameOwner() {
+        val intent = PendingSendConversation("a", "mac", "work", "s", null, model = "old", provider = "p", reasoning = "high")
+        val record = UnsentRecord(token = "key", messageId = "id", text = "first", retryable = true, conversation = intent)
+        fun update(row: UnsentRecord) = row.withFirstModel("key", "a", "q", "new")
+        assertEquals(intent.copy(provider = "q", model = "new", reasoning = null), update(record).conversation)
+        listOf(record.copy(token = "other"), record.copy(deliveryUnconfirmed = true), record.copy(retryable = false),
+            record.copy(conversation = intent.copy(accountId = "other")), record.copy(conversation = intent.copy(model = null)),
+            record.copy(conversation = intent.copy(localCreation = true))).forEach { assertEquals(it, update(it)) }
+    }
+
     @Test fun editingAndWithdrawnComposerRoundTripWithTheirOriginalMessageAndAttachments() {
         val attachment = UnsentAttachment("a", "source.txt", "text/plain", "/cache/source.txt", 3L)
         for (withdrawn in listOf(false, true)) {

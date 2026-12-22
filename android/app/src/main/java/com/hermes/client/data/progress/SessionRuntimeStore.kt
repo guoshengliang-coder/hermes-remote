@@ -291,6 +291,16 @@ class SessionRuntimeStore(
     internal fun hasDeliveryReceipt(token: String, messageId: String): Boolean =
         synchronized(deliveryReceipts) { token to messageId in deliveryReceipts }
 
+    // One-shot dialog handoff only. A message id is never an authorization to switch or send.
+    private val modelQuestions = linkedSetOf<String>()
+
+    internal fun deferModelQuestion(id: String) = synchronized(modelQuestions) {
+        modelQuestions.add(id)
+        if (modelQuestions.size > 64) modelQuestions.remove(modelQuestions.first())
+    }
+
+    internal fun takeModelQuestion(id: String): Boolean = synchronized(modelQuestions) { modelQuestions.remove(id) }
+
     private val activeSendJobs = java.util.concurrent.ConcurrentHashMap<SessionRuntimeKey, kotlinx.coroutines.Job>()
 
     internal fun activeSend(key: SessionRuntimeKey): kotlinx.coroutines.Job? = activeSendJobs[key]

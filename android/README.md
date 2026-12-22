@@ -1,3 +1,11 @@
+HG-282 adds a one-shot inexact wakeup to the Android 15+ five-hour gateway
+service cutoff. Delivery may be deferred, so local checks and system callbacks remain.
+HG-281 uses the same local matching as HG-279 during inbox refresh failures and recovery.
+
+HG-279 filters chat downloads locally by login and Mac. HG-280 waits for the live runtime to confirm a manually selected first-turn model and provider. Unverified sends remain recoverable (HR-MODEL-005). See `../docs/ANDROID_SMOKE.md`.
+
+HG-278 recovers rejected account access credentials before asking for sign-in and restores a reachable cloud-default Mac after login. The Gateway, Web and Desktop wire contract is unchanged. See `../docs/ANDROID_SMOKE.md` for device checks.
+
 Android new-chat default models are prefetched for the selected Mac and role. First-turn acknowledgements settle local recovery before navigation restores messages, and model switching can recover a stale session handle after an explicit refusal. See the HG-273 to HG-275 device cases in `../docs/ANDROID_SMOKE.md`.
 
 HG-261/HG-262 keep the read-only role beneath the chat title, including conversations without a directory, and separate role metadata with the existing middle dot. Shared session/search/archive/project rows retain pins, drafts and model/project rules. No version is allocated or APK distributed. Evidence and remaining device limits: `../docs/HG_261_262_PROFILE_LAYOUT.md`.
@@ -536,6 +544,9 @@ remain in `docs/ANDROID_SMOKE.md`; Web scope is being clarified against the appr
   never invents an outcome; only thirty silent minutes plus two failed probes mark a run
   interrupted, so a row cannot spin forever after the Mac disappears. Manual refresh no longer
   queues behind a run: it asks first and reports「运行已结束」or「仍在运行 · 已运行 N 分钟」.
+- Version 0.1.212 fixes the Android background connection timeout and falls back to periodic inbox
+  sync (HG-277). It also recovers expired account access and reconnects to a reachable cloud-default
+  Mac after sign-in (HG-278).
 - Version 0.1.211 会话列表自动刷新时显示顶部进度细线（HG-276）。
 - Version 0.1.210 预读新会话默认模型，修复首条消息投递误报和重连后切换模型失败
 - Version 0.1.209 修复首条消息恢复崩溃，并提示会话仍在使用时的删除拒绝
@@ -1329,7 +1340,7 @@ Gradle keeps its canonical APK at `app/build/outputs/apk/debug/app-debug.apk`. A
 build, the tester-facing APK is staged automatically as:
 
 ```text
-app/build/outputs/apk/distribution/debug/Hermes-Remote-0.1.211-debug.apk
+app/build/outputs/apk/distribution/debug/Hermes-Remote-0.1.212-debug.apk
 ```
 
 For every APK distributed to testers, increment `appVersionName` by one patch version and

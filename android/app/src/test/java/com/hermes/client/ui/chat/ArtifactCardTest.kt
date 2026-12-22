@@ -27,6 +27,25 @@ import org.robolectric.annotation.GraphicsMode
 class ArtifactCardTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun restoredLoginAndRouteChangesRecomputeLocalOwner() {
+        val workspace = androidx.compose.runtime.mutableStateOf("mac-a")
+        val login = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+        compose.setContent {
+            val scope = workspace.value
+            val owner = rememberDownloadOwner(login, scope) { update ->
+                login.collect { update(it?.let { scope }) }
+            }
+            androidx.compose.material3.Text(owner ?: "hidden")
+        }
+        compose.onNodeWithText("hidden").assertExists()
+        compose.runOnIdle { login.value = "first" }
+        compose.onNodeWithText("mac-a").assertExists()
+        compose.runOnIdle { workspace.value = "mac-b" }
+        compose.onNodeWithText("mac-b").assertExists()
+        compose.runOnIdle { login.value = null }
+        compose.onNodeWithText("hidden").assertExists()
+    }
+
     private val video = ChatFile("v", "clip.mp4", "video/mp4", 10_000_000, remotePath = "/tmp/clip.mp4")
 
     @Test fun artifactCardKeepsTheFooterAndDropsThePlaybackHint() {
