@@ -94,7 +94,20 @@ class ChatViewModelTest {
         },
     )
 
+    private val liveModels = com.hermes.client.data.network.LiveSessionModels()
+
+    private fun reportModel(model: String, handle: String = "s1", stored: String = "s1", busy: Boolean = false) {
+        liveModels.accept(chatRepo.connectionGeneration, handle, buildJsonObject {
+            put("stored_session_id", stored)
+            put("profile_name", "work")
+            put("model", model)
+            put("provider", "provider")
+            put("running", busy)
+        })
+    }
+
     @Before fun setUp() {
+        every { chatRepo.liveModels } returns liveModels
         every { chatRepo.events } returns events
         every { chatRepo.connectionState } returns connectionStateFlow
         coEvery { chatRepo.activeSessions(any()) } throws UnsupportedOperationException("old Hermes")
@@ -383,12 +396,111 @@ class ChatViewModelTest {
         coVerify(exactly = 0) { chatRepo.switchSessionModel(any(), any(), any(), any()) }
     }
 
+    @Test fun local_download_filter_tracks_login_and_explicit_chat_device_without_authentication() = runUnsentComposerTest {
+        val manager = mockk<com.hermes.client.data.auth.AccountSessionManager>(relaxed = true)
+        val account = com.hermes.client.data.auth.AccountSession(
+            baseUrl = "https://example.test/", accountId = "a", installationId = "i", installationDisplayName = "",
+            accessToken = "", accessExpiresAt = "", refreshToken = "", refreshExpiresAt = "", selectedDeviceId = "mac",
+        )
+        val session = MutableStateFlow<com.hermes.client.data.auth.AccountSession?>(account)
+        every { manager.session } returns session
+        every { manager.transportMode() } returns com.hermes.client.data.auth.AccountTransportMode.ACCOUNT
+        every { manager.transportRouteEpoch } returns MutableStateFlow(0L)
+        coEvery { manager.connection(any()) } throws java.net.SocketTimeoutException()
+        val vm = buildVm(accountSessions = manager)
+        vm.open("s1", requestedDeviceId = "history")
+        assertEquals("account:https://example.test#a#i#history", vm.fileDownloadOwner())
+        session.value = account.copy(accountId = "other")
+        assertNull(vm.fileDownloadOwner())
+        session.value = account.copy(modelSyncGeneration = "relogin")
+        assertNull(vm.fileDownloadOwner())
+        session.value = null
+        assertNull(vm.fileDownloadOwner())
+        coVerify(exactly = 0) { manager.connection(any()) }
+    }
+
+    @Test fun background_recovery_updates_display_but_ignores_late_old_handle() = runUnsentComposerTest {
+        every { chatRepo.connectionGeneration } returns 1
+        coEvery { chatRepo.resume("s1", "work") } returns "old"
+        val runtime = newRuntimeStore()
+        val vm = buildVm(runtimeStore = runtime)
+        reportModel("astra", "old")
+        vm.open("s1", requestedProfile = "work")
+        runCurrent()
+        assertEquals("astra", vm.currentModel.value)
+        every { chatRepo.connectionGeneration } returns 2
+        reportModel("terra", "new")
+        runtime.bindLiveHandle(com.hermes.client.data.progress.SessionRuntimeKey("work", "s1"), "new")
+        runCurrent()
+        assertEquals("terra", vm.currentModel.value)
+        reportModel("stale", "old")
+        events.emit(event("session.info", "s1"))
+        runCurrent()
+        assertEquals("terra", vm.currentModel.value)
+    }
+
+    @Test fun reentry_uses_live_handle_instead_of_late_stale_session_metadata() = runUnsentComposerTest {
+        val meta = kotlinx.coroutines.CompletableDeferred<com.hermes.client.domain.Session>()
+        coEvery { sessionRepo.sessionMeta(any(), any(), any()) } coAnswers { meta.await() }
+        coEvery { chatRepo.resume("s1", "work") } returns "live"
+        reportModel("chosen", handle = "live")
+        reportModel("queued", handle = "live", busy = true)
+        val vm = buildVm()
+        vm.open("s1", requestedProfile = "work")
+        runCurrent()
+        meta.complete(com.hermes.client.domain.Session("s1", "test", "default", "old", 1, "work"))
+        runCurrent()
+        assertEquals("chosen", vm.currentModel.value)
+        assertEquals("provider", vm.currentProvider.value)
+    }
+
+    @Test fun deferred_first_model_never_sends_against_the_old_model() = runUnsentComposerTest {
+        coEvery { chatRepo.resume("s1", "work") } returns "s1"
+        coEvery { chatRepo.switchSessionModel(any(), any(), any(), any()) } returns ModelSwitchResult.Deferred
+        reportModel("default")
+        val vm = buildVm()
+        pendingShareStore.putTurn(null, null, "work", "s1", FirstTurn("first", emptyList(),
+            model = "chosen", provider = "provider"))
+        vm.open("s1", requestedProfile = "work", isNewSession = true)
+        runCurrent()
+        reportModel("chosen")
+        runCurrent()
+        coVerify(exactly = 0) { chatRepo.submit(any(), any()) }
+        assertEquals("HR-MODEL-005", vm.sendErrorCode(vm.state.value.messages.first { it.role == Role.USER }.id)?.value)
+    }
+
+    @Test fun opening_download_list_does_not_refresh_expired_login() = runUnsentComposerTest {
+        val downloads = mockk<com.hermes.client.data.downloads.ArtifactDownloadManager>(relaxed = true)
+        coEvery { downloads.owner(any()) } throws java.net.SocketTimeoutException()
+        val vm = buildVm(artifactDownloads = downloads)
+        assertNull(vm.fileDownloadOwner())
+        coVerify(exactly = 0) { downloads.owner(any()) }
+    }
+
+    @Test fun first_turn_never_submits_on_unconfirmed_runtime() = runUnsentComposerTest {
+        coEvery { chatRepo.resume("s1", "work") } returns "s1"
+        val vm = buildVm()
+        pendingShareStore.putTurn(null, null, "work", "s1", FirstTurn("first", emptyList(),
+            model = "chosen", provider = "provider"))
+        vm.open("s1", requestedProfile = "work", isNewSession = true)
+        advanceTimeBy(30_000)
+        runCurrent()
+        coVerify(exactly = 0) { chatRepo.submit(any(), any()) }
+    }
+
     @Test fun first_turn_applies_the_selected_model_and_reasoning_before_prompt() = runUnsentComposerTest {
         coEvery { chatRepo.resume("s1", "work") } returns "s1"
+        coEvery { chatRepo.switchSessionModel("s1", "provider", "chosen", false) } coAnswers {
+            reportModel("chosen")
+            ModelSwitchResult.Applied("chosen", null)
+        }
         val vm = buildVm()
         pendingShareStore.putTurn(null, null, "work", "s1", FirstTurn("first", emptyList(),
             model = "chosen", provider = "provider", reasoning = "high"))
         vm.open("s1", requestedProfile = "work", isNewSession = true)
+        runCurrent()
+        coVerify(exactly = 0) { chatRepo.switchSessionModel(any(), any(), any(), any()) }
+        reportModel("default")
         runCurrent()
         io.mockk.coVerifyOrder {
             chatRepo.switchSessionModel("s1", "provider", "chosen", false)
@@ -399,7 +511,65 @@ class ChatViewModelTest {
         assertEquals("chosen", vm.currentModel.value)
     }
 
+    @Test fun applied_reply_alone_cannot_send_and_retry_keeps_model() = runUnsentComposerTest {
+        coEvery { chatRepo.resume("s1", "work") } returns "s1"
+        reportModel("default")
+        val vm = buildVm()
+        pendingShareStore.putTurn(null, null, "work", "s1", FirstTurn("first", emptyList(),
+            model = "chosen", provider = "provider"))
+        vm.open("s1", requestedProfile = "work", isNewSession = true)
+        advanceTimeBy(16_000)
+        runCurrent()
+        coVerify(exactly = 0) { chatRepo.submit(any(), any()) }
+        val id = vm.state.value.messages.first { it.role == Role.USER }.id
+        assertEquals("HR-MODEL-005", vm.sendErrorCode(id)?.value)
+        reportModel("chosen")
+        vm.retrySend(id)
+        runCurrent()
+        coVerify(exactly = 1) { chatRepo.submit("s1", "first") }
+        coVerify(exactly = 1) { chatRepo.switchSessionModel(any(), any(), any(), any()) }
+    }
+
+    @Test fun explicit_selection_after_a_failed_first_turn_supersedes_the_saved_model_on_retry() = runUnsentComposerTest {
+        coEvery { chatRepo.resume("s1", "work") } returns "s1"
+        val vm = buildVm()
+        pendingShareStore.putTurn(null, null, "work", "s1", FirstTurn("first", emptyList(),
+            model = "chosen", provider = "provider"))
+        vm.open("s1", requestedProfile = "work", isNewSession = true)
+        advanceTimeBy(16_000)
+        runCurrent()
+        val id = vm.state.value.messages.first { it.role == Role.USER }.id
+        vm.onSelectFromSheet("provider", "alternate") {}
+        runCurrent()
+        reportModel("alternate")
+        vm.retrySend(id)
+        runCurrent()
+        coVerify(exactly = 0) { chatRepo.switchSessionModel(any(), any(), "chosen", any()) }
+        coVerify(exactly = 1) { chatRepo.submit("s1", "first") }
+    }
+
+    @Test fun retry_after_reconnect_verifies_the_new_handle_instead_of_the_completed_open_gate() = runUnsentComposerTest {
+        every { chatRepo.connectionGeneration } returns 1
+        coEvery { chatRepo.resume("s1", "work") } returnsMany listOf("old", "new")
+        val vm = buildVm()
+        pendingShareStore.putTurn(null, null, "work", "s1", FirstTurn("first", emptyList(),
+            model = "chosen", provider = "provider"))
+        vm.open("s1", requestedProfile = "work", isNewSession = true)
+        advanceTimeBy(16_000)
+        runCurrent()
+        val id = vm.state.value.messages.first { it.role == Role.USER }.id
+        assertEquals("HR-MODEL-005", vm.sendErrorCode(id)?.value)
+        every { chatRepo.connectionGeneration } returns 2
+        reportModel("chosen", handle = "new")
+        vm.retrySend(id)
+        runCurrent()
+        coVerify(exactly = 2) { chatRepo.resume("s1", "work") }
+        coVerify(exactly = 0) { chatRepo.submit("old", any()) }
+        coVerify(exactly = 1) { chatRepo.submit("new", "first") }
+    }
+
     @Test fun first_turn_does_not_submit_when_model_confirmation_is_required() = runUnsentComposerTest {
+        reportModel("default")
         coEvery { chatRepo.resume("s1", "work") } returns "s1"
         val vm = buildVm()
         coEvery { chatRepo.switchSessionModel(any(), any(), any(), any()) } returns ModelSwitchResult.ConfirmationRequired
@@ -474,7 +644,7 @@ class ChatViewModelTest {
         } finally { feedback.delete() }
     }
 
-    @Test fun fileOwnerSharesFailedRefreshWithInboxWithoutCrashingChat() = runUnsentComposerTest {
+    @Test fun fileOwnerStaysLocalThroughInboxTimeoutAndRecovery() = runUnsentComposerTest {
         val store = mockk<com.hermes.client.data.auth.AccountSessionStore>(relaxed = true)
         every { store.loadAccountSession() } returns com.hermes.client.data.auth.AccountSession(
             baseUrl = "https://relay.example", accountId = "a", installationId = "phone",
@@ -497,39 +667,30 @@ class ChatViewModelTest {
         val inbox = async { runCatching { manager.accountControlConnection() } }
         runCurrent()
         vm.open("s1", requestedDeviceId = "mac")
-        val owner = async { vm.fileDownloadOwner() }
-        runCurrent()
+        val expectedOwner = "account:https://relay.example#a#phone#mac"
+        assertEquals(expectedOwner, vm.fileDownloadOwner())
         release.complete(Unit)
         assertTrue(inbox.await().exceptionOrNull() is java.net.SocketTimeoutException)
-        assertNull(owner.await())
+        assertEquals(expectedOwner, vm.fileDownloadOwner())
         coVerify(exactly = 1) { api.refresh(any(), any(), any(), any()) }
         assertEquals("a", manager.session.value?.accountId)
-        assertEquals(0, vm.downloadRecovery.value)
         coEvery { api.refresh(any(), any(), any(), any()) } returns
             com.hermes.client.data.network.AccountTokensDto(
                 "rotated", "2099-01-01T00:00:00Z", "renewed", "2099-02-01T00:00:00Z",
             )
         manager.accountControlConnection()
         runCurrent()
-        assertEquals(1, vm.downloadRecovery.value)
+        coVerify(exactly = 0) { downloads.owner(any()) }
         assertEquals("account:https://relay.example#a#phone#mac", vm.fileDownloadOwner())
     }
 
-    @Test fun fileOwnerTimeoutDuringOpenIsOptionalAndCanRecover() = runUnsentComposerTest {
+    @Test fun fileOwnerDuringOpenWithoutAccountDoesNotStartNetworkLookup() = runUnsentComposerTest {
         val downloads = mockk<com.hermes.client.data.downloads.ArtifactDownloadManager>()
         coEvery { downloads.owner(any()) } throws java.net.SocketTimeoutException()
         val vm = buildVm(artifactDownloads = downloads)
         vm.open("s1")
         assertNull(vm.fileDownloadOwner())
-        coEvery { downloads.owner(any()) } throws kotlinx.serialization.SerializationException("bad response")
-        assertNull(vm.fileDownloadOwner())
-        coEvery { downloads.owner(any()) } returns "owner-a"
-        assertEquals("owner-a", vm.fileDownloadOwner())
-        coEvery { downloads.owner(any()) } throws kotlinx.coroutines.CancellationException()
-        try {
-            vm.fileDownloadOwner()
-            org.junit.Assert.fail("cancellation must propagate")
-        } catch (_: kotlinx.coroutines.CancellationException) { }
+        coVerify(exactly = 0) { downloads.owner(any()) }
     }
 
     @Test fun small_legacy_video_retains_full_download_fallback_and_owner_scoped_position() = runUnsentComposerTest {
@@ -2456,6 +2617,91 @@ class ChatViewModelTest {
         val result = runtime.runtimes.value.values.single { it.key.sessionId == "confirmed" }.chat.messages.single()
         assertEquals(creation.messageId, result.id)
         assertEquals(com.hermes.client.domain.DeliveryState.SENT, result.delivery)
+    }
+
+    @Test fun withdrawn_first_turn_uses_the_reselected_model_after_reopening() = runUnsentComposerTest {
+        val manager = mockk<com.hermes.client.data.auth.AccountSessionManager>(relaxed = true)
+        val account = mockk<com.hermes.client.data.auth.AccountSession>(relaxed = true)
+        every { account.accountId } returns "account"
+        every { account.selectedDeviceId } returns "mac"
+        every { manager.session } returns MutableStateFlow(account)
+        every { manager.transportRoutingContext() } returns com.hermes.client.data.auth.AccountRoutingContext("account", "mac")
+        every { manager.transportRouteEpoch } returns MutableStateFlow(0L)
+        coEvery { chatRepo.resume("s1", "work") } returns "live"
+        val token = com.hermes.client.data.repository.SessionReadStore.token("work", "s1", "mac")
+        unsent.save(com.hermes.client.data.repository.UnsentRecord(
+            token = token, messageId = "first", text = "draft", code = "HR-MODEL-005", retryable = true,
+            conversation = com.hermes.client.data.repository.PendingSendConversation(
+                "account", "mac", "work", "s1", null, model = "chosen", provider = "provider"),
+        ))
+        val vm = buildVm(accountSessions = manager)
+        vm.open("s1", requestedProfile = "work", requestedDeviceId = "mac")
+        runCurrent()
+        assertEquals("draft", vm.prepareUnsentComposer("first", "", withdraw = true).text)
+        reportModel("alternate", "live")
+        vm.onSelectFromSheet("provider", "alternate") {}
+        runCurrent()
+        assertEquals("alternate", unsent.peek(token)?.conversation?.model)
+        val reopened = buildVm(accountSessions = manager)
+        reopened.open("s1", requestedProfile = "work", requestedDeviceId = "mac")
+        runCurrent()
+        assertEquals("draft", reopened.initialDraft.value)
+        assertTrue(reopened.send("draft"))
+        runCurrent()
+        coVerify(exactly = 0) { chatRepo.switchSessionModel(any(), any(), "chosen", any()) }
+        coVerify(exactly = 1) { chatRepo.submit("live", "draft") }
+    }
+
+    @Test fun detached_confirmation_waits_for_failure_write_and_reaches_the_new_screen_once() = runUnsentComposerTest {
+        val manager = mockk<com.hermes.client.data.auth.AccountSessionManager>(relaxed = true)
+        val account = mockk<com.hermes.client.data.auth.AccountSession>(relaxed = true)
+        every { account.accountId } returns "account"
+        every { account.selectedDeviceId } returns "mac"
+        every { manager.session } returns MutableStateFlow(account)
+        every { manager.transportRoutingContext() } returns com.hermes.client.data.auth.AccountRoutingContext("account", "mac")
+        every { manager.transportRouteEpoch } returns MutableStateFlow(0L)
+        coEvery { chatRepo.resume("confirmed", "work") } returns "live"
+        coEvery { chatRepo.switchSessionModel("live", "provider", "chosen", false) } returns ModelSwitchResult.ConfirmationRequired
+        val runtime = newRuntimeStore()
+        val draft = buildVm(accountSessions = manager, runtimeStore = runtime)
+        val owner = androidx.lifecycle.ViewModelStore()
+        owner.put("draft", draft)
+        draft.openLocalDraft("draft-first", "work", "/workspace")
+        runCurrent()
+        draft.onSelectFromSheet("provider", "chosen") {}
+        val turn = draft.firstTurn("first message")
+        val creation = turn.prepareCreation!!.invoke(turn)
+        owner.clear()
+        creation.bind("confirmed")
+        val blocked = kotlinx.coroutines.CompletableDeferred<Unit>()
+        unsent.modelFailureWriteGate = blocked
+        reportModel("default", "live", "confirmed")
+        val confirmed = turn.copy(recoveryMessageId = creation.messageId)
+        assertTrue(confirmed.startInCreatedSession!!.invoke(confirmed, "confirmed", "work", "mac"))
+        val reader = buildVm(accountSessions = manager, runtimeStore = runtime)
+        reader.open("confirmed", requestedProfile = "work", requestedDeviceId = "mac", isNewSession = true)
+        runCurrent()
+        assertNull(reader.modelSheet.value.confirmation)
+        assertNotNull(runtime.activeSend(com.hermes.client.data.progress.SessionRuntimeKey("work", "confirmed", "mac")))
+        blocked.complete(Unit)
+        runCurrent()
+        assertEquals("chosen", reader.modelSheet.value.confirmation?.model)
+        assertEquals("HR-MODEL-005", reader.sendErrorCode(creation.messageId)?.value)
+        reader.dismissModelConfirmation()
+        reportModel("alternate", "live", "confirmed")
+        reader.onSelectFromSheet("provider", "alternate") {}
+        runCurrent()
+        val reopened = buildVm(accountSessions = manager, runtimeStore = runtime)
+        reopened.open("confirmed", requestedProfile = "work", requestedDeviceId = "mac")
+        runCurrent()
+        assertNull(reopened.modelSheet.value.confirmation)
+        coVerify(exactly = 0) { chatRepo.submit(any(), any()) }
+        assertEquals("alternate", unsent.peek(com.hermes.client.data.repository.SessionReadStore.token(
+            "work", "confirmed", "mac"))?.conversation?.model)
+        reopened.retrySend(creation.messageId)
+        runCurrent()
+        coVerify(exactly = 1) { chatRepo.submit("live", "first message") }
+        assertNull(unsent.peek(com.hermes.client.data.repository.SessionReadStore.token("work", "confirmed", "mac")))
     }
 
     @Test fun first_turn_reuses_the_restored_row_and_submits_once() = runUnsentComposerTest {

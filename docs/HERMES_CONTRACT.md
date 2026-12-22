@@ -546,8 +546,16 @@ so nothing here depends on guessing the version:
 Because no call needs a key only one side accepts, **there is no retry-without-key tolerance** — a
 4000 is always a client bug to fix here, never something to paper over at runtime.
 
-**Why `omit_messages` and not `defer_history` or `lazy`.** The app takes exactly two things from a
-`session.resume` answer: the live `session_id` and (new protocol) `open_requests`. The transcript
+**HG-280 runtime identity (Hermes 0.22.5).** For `session.info`, preserve the outer
+`params.session_id` (runtime handle) separately from `payload.stored_session_id`. Bind non-lazy
+information to the socket generation, both IDs and `profile_name`. A manually selected first model
+requires an idle (`running: false`) runtime and matching `model` and `provider` before submission.
+A busy runtime may advertise a queued choice. A model switch reply alone can race agent startup.
+Missing evidence blocks only the explicit first selection, with a 15-second verification budget.
+See upstream `server.py:_session_info`, `session_registry.py` and `model_switch.py`.
+
+**Why `omit_messages` and not `defer_history` or `lazy`.** The app reads the live
+`session_id`, optional `info` and (new protocol) `open_requests` from a `session.resume` answer. The transcript
 comes from the paged REST endpoint. So the answer should carry no transcript at all — which is what
 HG-65/HG-69 needed, since the transcript is where every historical base64 image was re-inlined.
 - `omit_messages: true` does exactly that on both versions (`_Resume.messages` / `read_history` /

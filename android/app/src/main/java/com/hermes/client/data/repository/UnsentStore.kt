@@ -162,6 +162,14 @@ fun putUnsent(records: List<UnsentRecord>, record: UnsentRecord): List<UnsentRec
     return records.filterNot { it.token == record.token && it.messageId == record.messageId } + replacement
 }
 
+/** Never resurrect a cleared record or retarget a request that might already have left. */
+internal fun UnsentRecord.withFirstModel(key: String, account: String, provider: String, model: String): UnsentRecord {
+    val target = conversation ?: return this
+    if (token != key || target.accountId != account || target.localCreation || target.model == null ||
+        deliveryUnconfirmed || !retryable || target.model == model && target.provider == provider) return this
+    return copy(conversation = target.copy(model = model, provider = provider, reasoning = null))
+}
+
 fun removeUnsent(records: List<UnsentRecord>, token: String): List<UnsentRecord> =
     records.filterNot { it.token == token }
 
@@ -177,6 +185,7 @@ interface UnsentSnapshot {
     suspend fun read(token: String): UnsentRecord?
     suspend fun readAll(token: String): List<UnsentRecord>
     suspend fun save(record: UnsentRecord)
+    suspend fun updateFirstModel(token: String, accountId: String, provider: String, model: String)
     /** Send admission requires a complete durable record; ordinary cache writes remain best-effort. */
     suspend fun saveForDelivery(record: UnsentRecord) {
         save(record)
@@ -255,6 +264,18 @@ class UnsentStore internal constructor(
         runCatching {
             dataStore.edit { prefs ->
                 prefs[key] = encodeUnsent(putUnsent(decodeUnsent(prefs[key]), record))
+            }
+        }
+    }
+
+    override suspend fun updateFirstModel(token: String, accountId: String, provider: String, model: String) {
+        dataStore.edit { prefs ->
+            val records = decodeUnsent(prefs[key])
+            val updated = records.map { it.withFirstModel(token, accountId, provider, model) }
+            if (updated != records) {
+                val encoded = encodeUnsent(updated)
+                check(decodeUnsent(encoded).containsAll(updated)) { "message exceeds recovery capacity" }
+                prefs[key] = encoded
             }
         }
     }

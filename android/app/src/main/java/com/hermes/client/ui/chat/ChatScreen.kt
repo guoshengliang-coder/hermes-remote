@@ -756,12 +756,7 @@ fun ChatScreen(
 
     val fileMetadata = remember(vm, vm.workspaceUiKey(sessionId, ownerProfile, sessionDeviceId)) { ChatFileMetadataState(vm::fileMetadata) }
     val fileTasks by vm.fileDownloads.collectAsStateWithLifecycle()
-    val downloadLogin by vm.downloadLogin.collectAsStateWithLifecycle(initialValue = null)
-    val fileScope = vm.workspaceUiKey(sessionId, ownerProfile, sessionDeviceId)
-    val recovery by vm.downloadRecovery.collectAsStateWithLifecycle()
-    val fileOwner = androidx.compose.runtime.key(vm) {
-        rememberDownloadOwner(fileScope, downloadLogin, connected, recovery, vm::fileDownloadOwner)
-    }
+    val fileOwner = rememberDownloadOwner(vm, vm.workspaceUiKey(sessionId, ownerProfile, sessionDeviceId), vm::observeDownloadOwner)
     val scopedFileTasks = fileTasks.filter { it.owner == fileOwner &&
         (it.status != com.hermes.client.data.downloads.ArtifactDownloadStatus.COMPLETE || vm.completedDownload(it) != null) }
     val fileLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -3088,15 +3083,9 @@ internal fun ChatDraftField(value: String, onChange: (String) -> Unit, readOnly:
 
 @Composable
 internal fun rememberDownloadOwner(
-    workspace: String,
-    login: String?,
-    connected: Boolean,
-    recovery: Int,
-    lookup: suspend () -> String?,
+    source: Any, scope: String, observe: suspend ((String?) -> Unit) -> Unit,
 ): String? {
-    var owner by remember(workspace, login) { mutableStateOf<String?>(null) }
-    LaunchedEffect(workspace, login, connected, recovery) {
-        if (login != null && owner == null) owner = lookup()
-    }
+    var owner by remember(source, scope) { mutableStateOf<String?>(null) }
+    LaunchedEffect(source, scope) { observe { owner = it } }
     return owner
 }

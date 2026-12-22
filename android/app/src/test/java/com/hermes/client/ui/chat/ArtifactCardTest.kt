@@ -27,31 +27,23 @@ import org.robolectric.annotation.GraphicsMode
 class ArtifactCardTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun reconnectRetriesMissingOwnerAndRouteChangesDiscardIt() {
-        val connected = androidx.compose.runtime.mutableStateOf(false)
+    @Test fun restoredLoginAndRouteChangesRecomputeLocalOwner() {
         val workspace = androidx.compose.runtime.mutableStateOf("mac-a")
-        val login = androidx.compose.runtime.mutableStateOf<String?>("first")
-        val recovery = androidx.compose.runtime.mutableStateOf(0)
-        var calls = 0
+        val login = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
         compose.setContent {
             val scope = workspace.value
-            val online = connected.value
-            val owner = rememberDownloadOwner(scope, login.value, online, recovery.value) {
-                calls++
-                if (online && calls > 2) scope else null
+            val owner = rememberDownloadOwner(login, scope) { update ->
+                login.collect { update(it?.let { scope }) }
             }
             androidx.compose.material3.Text(owner ?: "hidden")
         }
         compose.onNodeWithText("hidden").assertExists()
-        compose.runOnIdle { connected.value = true }
-        compose.onNodeWithText("hidden").assertExists()
-        compose.runOnIdle { recovery.value++ }
+        compose.runOnIdle { login.value = "first" }
         compose.onNodeWithText("mac-a").assertExists()
         compose.runOnIdle { workspace.value = "mac-b" }
         compose.onNodeWithText("mac-b").assertExists()
         compose.runOnIdle { login.value = null }
         compose.onNodeWithText("hidden").assertExists()
-        compose.runOnIdle { org.junit.Assert.assertEquals(4, calls) }
     }
 
     private val video = ChatFile("v", "clip.mp4", "video/mp4", 10_000_000, remotePath = "/tmp/clip.mp4")
