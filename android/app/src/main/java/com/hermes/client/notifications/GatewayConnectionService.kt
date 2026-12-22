@@ -42,6 +42,8 @@ class GatewayConnectionService : Service() {
     private val scope = CoroutineScope(job)
     private var budgetPeriod: Long? = null
 
+    private var deadline: GatewayDeadlineReceiver? = null
+
     override fun onCreate() {
         super.onCreate()
         notifier.ensureChannels()
@@ -66,6 +68,12 @@ class GatewayConnectionService : Service() {
             return
         }
         if (period != null) {
+            // Main delay counts uptime, so it cannot enforce the elapsed deadline in deep sleep.
+            backgroundBudget.remainingMillis(period)?.takeIf { it > 0 }?.let { remaining ->
+                deadline = GatewayDeadlineReceiver(this) {
+                    if (backgroundBudget.remainingMillis(period) == 0L) stopForTimeout("background alarm")
+                }.also { it.schedule(remaining) }
+            }
             scope.launch(Dispatchers.Main.immediate) {
                 while (true) {
                     val remaining = backgroundBudget.remainingMillis(period) ?: return@launch
@@ -122,7 +130,11 @@ class GatewayConnectionService : Service() {
 
     private fun activeCount(): Int = runtimes.runtimes.value.values.count { it.hasActiveWork }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!stoppingForTimeout) return START_STICKY
+        stopSelf()
+        return START_NOT_STICKY
+    }
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onTimeout(startId: Int) = stopForTimeout("system timeout")
@@ -132,16 +144,17 @@ class GatewayConnectionService : Service() {
     private var stoppingForTimeout = false
 
     private fun stopForTimeout(reason: String) {
+        // Android's timeout can follow our local cutoff. Acknowledge every stop, clean up once.
+        stopSelf()
         if (stoppingForTimeout) return
         stoppingForTimeout = true
         // Do not perform I/O or schedule fallback until Android has received both stop requests.
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: RuntimeException) {
-            // Still request a stop if demoting the service fails.
-        } finally {
-            stopSelf()
+            // Already requested a stop.
         }
+        deadline?.cancel()
         scope.cancel()
         budgetPeriod?.let(backgroundBudget::exhaust)
         DebugLog.log("service", "gateway foreground service stopped: $reason")
@@ -150,6 +163,7 @@ class GatewayConnectionService : Service() {
     override fun onDestroy() {
         // Session cards belong to the coordinator and must survive the service: a completed card
         // posted seconds before the service stops is exactly what the user comes back to.
+        deadline?.cancel()
         scope.cancel()
         gate.onDestroyed()
         // LifecycleMonitoringCoordinator owns socket suspension. Do not close here: Service

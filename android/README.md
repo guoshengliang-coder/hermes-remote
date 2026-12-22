@@ -1,3 +1,7 @@
+HG-282 adds a one-shot inexact wakeup to the Android 15+ five-hour gateway
+service cutoff. Delivery may be deferred, so local checks and system callbacks remain.
+HG-281 uses the same local matching as HG-279 during inbox refresh failures and recovery.
+
 HG-279 filters chat downloads locally by login and Mac. HG-280 waits for the live runtime to confirm a manually selected first-turn model and provider. Unverified sends remain recoverable (HR-MODEL-005). See `../docs/ANDROID_SMOKE.md`.
 
 HG-278 recovers rejected account access credentials before asking for sign-in and restores a reachable cloud-default Mac after login. The Gateway, Web and Desktop wire contract is unchanged. See `../docs/ANDROID_SMOKE.md` for device checks.
