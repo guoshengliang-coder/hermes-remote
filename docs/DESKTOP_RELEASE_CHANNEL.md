@@ -1,5 +1,12 @@
 # Desktop release channel
 
+## HG-283 component 0.4.20 release preparation
+
+Pair Connector 0.1.23 with Node 22.23.2 for arm64. The owner authorized one local signing
+operation with the existing trusted key after verifying public key continuity. Use the
+components-only publisher, verify both public archives and retain 0.4.19 for rollback.
+Desktop and the legacy index remain unchanged.
+
 ## HG-271 component 0.4.19 release preparation
 
 Component channel 0.4.19 packages Connector 0.1.22 with the pinned Node runtime 22.23.2. The

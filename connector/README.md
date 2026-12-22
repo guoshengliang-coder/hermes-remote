@@ -1,3 +1,8 @@
+## Connector 0.1.23 — HG-283 (release preparation)
+
+Validates the latest Android history preview and forwards list validators. Existing
+clients can continue to read full responses. Component channel 0.4.20 uses Node 22.23.2.
+
 ## Connector 0.1.22 — HG-271 (release preparation)
 
 Recognizes an explicit upstream refusal to delete a session that is still in use. Android can
