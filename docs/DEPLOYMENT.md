@@ -1,5 +1,12 @@
 # MVP deployment
 
+## HG-283 Gateway 0.4.44 release preparation
+
+PR #797 enables conditional mobile reads of session lists and recent chat previews.
+Use the matching main OCI and operator bundles for R5-F1. Keep schema 20, existing
+protocol versions, minimum clients and production flags. Verify the public version,
+health and authenticated routing. Retain the previous slot for rollback. Web is unchanged.
+
 ## HG-270 Gateway 0.4.43 release preparation
 
 Gateway 0.4.43 records whether the local WebSocket send callback completed for a session creation
