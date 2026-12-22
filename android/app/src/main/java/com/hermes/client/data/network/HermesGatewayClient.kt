@@ -537,10 +537,10 @@ open class HermesGatewayClient(
             val endpoint = try {
                 wsEndpointProvider()
             } catch (e: Exception) {
-                DebugLog.log("ws", "ws url/ticket failed (gen=$gen): ${e.message}")
+                DebugLog.log("ws", "ws endpoint failed (gen=$gen): ${e.javaClass.simpleName}")
                 onSocketClosed(
                     gen,
-                    e.message ?: "ws url failed",
+                    "endpoint ${e.javaClass.simpleName}",
                     retry = (e as? GatewayEndpointException)?.retryable ?: true,
                 )
                 return@launch

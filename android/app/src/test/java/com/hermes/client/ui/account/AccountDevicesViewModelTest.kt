@@ -216,6 +216,22 @@ class AccountDevicesViewModelTest {
         coVerify(exactly = 0) { api.selectDefaultDevice(any(), any(), any(), any()) }
     }
 
+    @Test fun handshakeFailureKeepsAccountAndRetryCanConfirmEmptyList() = runTest(dispatcher) {
+        val api = mockk<AccountApi>()
+        val store = MemoryAccountStore(accountSession())
+        val manager = AccountSessionManager(store, api)
+        coEvery { api.devices(any(), any()) } throws javax.net.ssl.SSLHandshakeException("closed") andThen
+            AccountDevicesResponseDto(emptyList(), 3)
+        val vm = AccountDevicesViewModel(api, store, manager, mockk(relaxed = true), mockk(relaxed = true))
+        runCurrent()
+        assertEquals("HR-CONN-012", vm.state.value.error?.code)
+        assertFalse(vm.state.value.devicesLoaded)
+        vm.retryError()
+        runCurrent()
+        assertTrue(vm.state.value.devicesLoaded)
+        assertNull(vm.state.value.error)
+    }
+
     @Test fun emptyDevicePageDiscoversAndConnectsTheFirstDesktopWithoutManualRefresh() = runTest(dispatcher) {
         val api = mockk<AccountApi>()
         val store = MemoryAccountStore(accountSession())

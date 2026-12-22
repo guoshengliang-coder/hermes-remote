@@ -24,6 +24,7 @@ enum class ConnectionDiagnosis(val code: String) {
     ADDRESS_NOT_FOUND("HR-CONN-008"),
     CONNECTION_TIMEOUT("HR-CONN-009"),
     SERVICE_UNAVAILABLE("HR-CONN-010"),
+    SECURE_CONNECTION_FAILED("HR-CONN-012"),
     FLAPPING("HR-CONN-011"),
 }
 
@@ -32,10 +33,12 @@ enum class ConnectionDiagnosis(val code: String) {
  * cookies, authenticator or bearer token; this class never receives a credential value.
  */
 class ConnectionDiagnostics @Inject constructor(
-    @param:UpdateHttpClient private val publicClient: OkHttpClient,
+    @param:UpdateHttpClient publicClient: OkHttpClient,
     private val credentials: CredentialStore,
     private val accountSessions: AccountSessionManager,
 ) {
+    private val publicClient = publicClient.newBuilder().eventListenerFactory(ConnectionTrace).build()
+
     fun configuredBaseUrl(): String? = when (accountSessions.transportMode()) {
         AccountTransportMode.ACCOUNT -> accountSessions.session.value?.baseUrl
         else -> null
@@ -63,6 +66,11 @@ class ConnectionDiagnostics @Inject constructor(
         val allPublicSuccess = allChecks.isNotEmpty() && allChecks.all { it == Check.OK }
 
         val verdict = when {
+            causes.size >= 2 && causes.all { it == "SSLHandshakeException" } &&
+                allChecks.all { it == Check.IO_FAILURE || it == Check.TLS_FAILURE } ->
+                ConnectionDiagnosis.SECURE_CONNECTION_FAILED
+            causes.any { it == "SSLHandshakeException" } && allChecks.any { it == Check.OK || it == Check.HTTP_FAILURE } ->
+                ConnectionDiagnosis.FLAPPING
             contradictory -> ConnectionDiagnosis.FLAPPING
             anyPublicSuccess && causes.any { it == "UnknownHostException" } -> ConnectionDiagnosis.FLAPPING
             health.size == 2 && health.all { it == Check.OK } &&
@@ -98,7 +106,11 @@ class ConnectionDiagnostics @Inject constructor(
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     if (continuation.isActive) continuation.resume(
-                        if (e is java.net.UnknownHostException) Check.DNS_FAILURE else Check.IO_FAILURE,
+                        when (e) {
+                            is java.net.UnknownHostException -> Check.DNS_FAILURE
+                            is javax.net.ssl.SSLHandshakeException -> Check.TLS_FAILURE
+                            else -> Check.IO_FAILURE
+                        },
                     )
                 }
 
@@ -123,7 +135,7 @@ class ConnectionDiagnostics @Inject constructor(
             (actual.path.isNullOrEmpty() || actual.path == "/")
     }.getOrDefault(false)
 
-    private enum class Check { OK, HTTP_FAILURE, DNS_FAILURE, IO_FAILURE }
+    private enum class Check { OK, HTTP_FAILURE, DNS_FAILURE, TLS_FAILURE, IO_FAILURE }
 
     private companion object {
         const val PUBLIC_CHECK_TIMEOUT_SECONDS = 2L

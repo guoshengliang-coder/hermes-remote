@@ -1306,3 +1306,20 @@ appears, transfers still require authorization and no prompt is resubmitted.
 | 聊天 100 行 | 106606 · 0.355/0.762 | 0 · 0.312/0.462 | 106606 · 0.333/0.433 |
 | 列表 500 行 | 52916 · 0.073/0.079 | 0 · 0.059/0.063 | 52916 · 0.073/0.094 |
 | 列表 750 行 | 79442 · 0.125/0.136 | 0 · 0.089/0.103 | 26526 · 0.101/0.112 |
+
+### HG-284 · Android secure connection recovery
+
+Use a controlled test account and test network. Do not weaken TLS checks or log addresses or
+credentials. Record the phone, process continuity, time, network type, startup phase and outcome.
+Keep the following trials separate. A successful app restart does not establish that a route changed.
+
+| Trial | Expected |
+| --- | --- |
+| Cold launch with blocked TLS handshakes and no HTTP response from either public check | After the bounded attempts the gate offers HR-CONN-012, network switching and Retry. A timeout mixed with handshake failures must not claim a consistent TLS failure. |
+| Same process, leave VPN unchanged and switch from the failing default network to working Wi-Fi | One extra status check after stabilization. Require gateway.ready and the first data snapshot before entry. No second live socket. |
+| Same process, change only VPN state on a controlled network, then separately test mobile data off/on | Record default-network events and actual outcomes separately. No forced routing or promises that the route works. Repeated events cannot create a loop. |
+| Fail a fresh launch again, restart only the app without changing networks | Compare outcomes with the other trials. Do not infer a cause from a single recovery. |
+| Switch during diagnosis, leave the app, select a different Mac, sign out or tap retry | Background, superseded and stale callbacks must not initiate a new attempt for the old owner. Verify permanent account rejection still leads to repair. |
+| Device read fails, then returns an empty list or a known Mac | Retry stays available. No empty Mac instructions on failure. Preserve an existing list. Verify automatic discovery on successful empty response. |
+
+Check both languages and themes. These are physical acceptance cases, not proof of carrier behavior.

@@ -177,6 +177,7 @@ class AppErrorTest {
             AppErrorCode.ADDRESS_NOT_FOUND to "HR-CONN-008",
             AppErrorCode.CONNECTION_TIMEOUT to "HR-CONN-009",
             AppErrorCode.SERVICE_UNAVAILABLE to "HR-CONN-010",
+            AppErrorCode.SECURE_CONNECTION_FAILED to "HR-CONN-012",
             AppErrorCode.CONNECTION_FLAPPING to "HR-CONN-011",
         )
         for ((code, value) in codes) {

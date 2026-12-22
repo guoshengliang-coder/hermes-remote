@@ -7,6 +7,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onRoot
+import com.github.takahirom.roborazzi.captureRoboImage
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -96,6 +98,17 @@ class StartupScreenTest {
         compose.onNodeWithText("HR-CONN-005").assertIsDisplayed()
         compose.onNode(progressBar).assertDoesNotExist()
 
+        compose.onNodeWithText("重新连接").performClick()
+        assertEquals(1, retries)
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun secureFailureOffersNetworkSwitchAndRetry() {
+        show(StartupUiState.Failed(StartupReason.COLD_START, StartupFailure.SECURE_CONNECTION_FAILED), dark = true)
+        advance(600)
+        compose.onNodeWithText("无法建立安全连接，请切换 Wi-Fi 或移动网络后重试。").assertIsDisplayed()
+        compose.onNodeWithText("HR-CONN-012").assertIsDisplayed()
+        compose.onRoot().captureRoboImage("/tmp/hg284-startup.png")
         compose.onNodeWithText("重新连接").performClick()
         assertEquals(1, retries)
     }

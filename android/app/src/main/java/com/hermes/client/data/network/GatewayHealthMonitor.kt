@@ -29,7 +29,11 @@ interface ConnectivityChecker {
     fun isOnline(): Boolean
 }
 
-class AndroidConnectivityChecker(private val context: Context) : ConnectivityChecker {
+class AndroidConnectivityChecker(private val context: Context) : ConnectivityChecker, DefaultNetworkChanges {
+    override fun changes() = context.getSystemService(ConnectivityManager::class.java)
+        ?.defaultNetworkChanges() ?: kotlinx.coroutines.flow.emptyFlow()
+
+
     // Only transitions are logged. A negative reading that persists says the same thing every
     // 30 seconds, and the interesting moments are when it starts and when it stops.
     @Volatile private var lastNegativeNote: String? = null
