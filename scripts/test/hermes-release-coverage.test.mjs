@@ -42,3 +42,34 @@ test('post-merge readiness verifies both the chosen head and real merge on live 
   assert.throws(() => verifyPullRequestState(mergedPr, { ...options, git: () => { throw new Error('wrong history'); } }), /wrong history/);
   assert.throws(() => verifyPullRequestState(mergedPr, { ...options, reference: { commit: main } }), /does not match/);
 });
+
+test('Android alone cannot cover a separate macOS delivery', async () => {
+  const desktop = { kind: 'delivery', deliveryId: 'd76929ef-cf46-4ee2-95f4-dfec07ecc65e',
+    expectedRevision: 'f'.repeat(64), requiredArtifacts: ['macosApp'] };
+  const rows = [{ ...first, requiredArtifacts: ['android'] }, desktop];
+  const android = { sourceCommit: main };
+  assert.equal((await evaluate(rows, { android })).ready, false);
+  assert.equal((await evaluate(rows, { android, macosApp: { sourceCommit: previous } })).ready, false);
+  assert.equal((await evaluate(rows, { android, macosApp: android })).ready, true);
+});
+
+test('internal publication pins the verified DMG, approved version and current source', async () => {
+  const { desktopPublication } = await import('../lib/hermes-release-coverage.mjs');
+  const config = { receipt: '/receipt', dmg: '/dmg', compatibility: '/evidence', 'notes-file': '/notes',
+    'evidence-dir': '/output', 'ssh-target': 'tester@example.test' };
+  const receipt = { sourceCommit: main, stage: 'internal-test-package-verified', version: '0.2.55', sha256: 'a'.repeat(64) };
+  const args = desktopPublication(config, receipt, main, receipt.version);
+  assert.equal(args[0], 'website/scripts/publish-desktop-internal.mjs');
+  assert.equal(args[args.indexOf('--expected-sha256') + 1], receipt.sha256);
+  for (const change of [{ sourceCommit: previous }, { stage: 'legacy' }, { version: '0.2.54' }, { sha256: '' }])
+    assert.throws(() => desktopPublication(config, { ...receipt, ...change }, main, receipt.version));
+  assert.throws(() => desktopPublication({ ...config, help: true }, receipt, main, receipt.version));
+});
+
+test('publication failures are bilingual and do not echo operator input', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const result = spawnSync(process.execPath, ['scripts/hermes-release-publish.mjs', '--private-example'], { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /HR-RELEASE-009 发布检查.*Release incomplete.*Retryable/);
+  assert.doesNotMatch(result.stderr, /private-example/);
+});

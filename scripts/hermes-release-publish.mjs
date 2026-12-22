@@ -2,9 +2,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { checkReleaseCoverage } from './lib/hermes-release-coverage.mjs';
+import { checkReleaseCoverage, desktopPublication, releaseTargets } from './lib/hermes-release-coverage.mjs';
 import { readReleaseSnapshot } from './lib/missiongo-release-snapshot.mjs';
 import { inspectReleaseTools } from './lib/hermes-release-tools.mjs';
+
+import { checkAndroidRelease } from './release-preflight.mjs';
 
 const slug = 'guoshengliang-coder/hermes-remote';
 const repository = `https://github.com/${slug}`;
@@ -49,9 +51,12 @@ function mainCheck(head) {
 
 try {
   const { values } = parseArgs({ options: { candidates: { type: 'string' }, head: { type: 'string' },
-    'candidates-digest': { type: 'string' }, 'android-version': { type: 'string' }, web: { type: 'boolean' }, publish: { type: 'boolean' } } });
+    'candidates-digest': { type: 'string' }, 'android-version': { type: 'string' },
+    'desktop-config': { type: 'string' }, 'desktop-version': { type: 'string' }, web: { type: 'boolean' }, publish: { type: 'boolean' } } });
   const { candidates, head, 'candidates-digest': expectedDigest, 'android-version': version } = values;
-  if (!candidates || !head || !expectedDigest || (!version && !values.web)) throw new Error('Supply fresh candidates, approved candidate digest, exact head, and release targets');
+  const desktop = values['desktop-config'];
+  if (Boolean(desktop) !== Boolean(values['desktop-version'])) throw new Error('Incomplete Desktop inputs');
+  if (!candidates || !head || !expectedDigest || (!version && !values.web && !desktop)) throw new Error('Supply fresh candidates, approved candidate digest, exact head, and release targets');
   if (version && !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid Android version');
   cleanCurrentMain(head);
   const tools = inspectReleaseTools(head, git);
@@ -59,7 +64,17 @@ try {
   const snapshot = readReleaseSnapshot(JSON.parse(readFileSync(candidates, 'utf8')), { productId });
   if (snapshot.candidatesDigest !== expectedDigest) throw new Error('Candidate range changed after review');
   if (!snapshot.candidates.length) throw new Error('No integrated MissionGo delivery is available for publication');
-  const artifacts = { ...(version ? { android: { sourceCommit: head } } : {}), ...(values.web ? { web: { sourceCommit: head } } : {}) };
+  if (version) {
+    if ((await checkAndroidRelease()).versionName !== version ||
+        gitText('ls-remote', '--tags', 'origin', 'refs/tags/android-v' + version)) {
+      throw new Error('Android version unavailable');
+    }
+  }
+  const config = desktop && JSON.parse(readFileSync(desktop, 'utf8'));
+  const desktopArgs = desktop && desktopPublication(config, JSON.parse(readFileSync(config.receipt, 'utf8')),
+    head, values['desktop-version']);
+  const artifacts = { ...(desktop ? { macosApp: { sourceCommit: head } } : {}),
+    ...(version ? { android: { sourceCommit: head } } : {}), ...(values.web ? { web: { sourceCommit: head } } : {}) };
   const coverage = await checkReleaseCoverage({ snapshot, repository, targetHead: head, artifacts,
     resolveIntegration, contains: (descendant, ancestor) => {
       const result = spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { timeout: 25_000 });
@@ -68,7 +83,10 @@ try {
     } });
   console.log(JSON.stringify({ head, candidatesDigest: snapshot.candidatesDigest, coverage }));
   if (!coverage.ready) throw new Error('At least one required artifact lacks verified integration coverage');
+  const requested = new Set(snapshot.candidates.flatMap(candidate => releaseTargets(candidate.requiredArtifacts)));
+  if (Object.keys(artifacts).some(key => !requested.has(key))) throw new Error('Unrequested release target');
   mainCheck(head);
+  if (desktopArgs && !values.publish) invoke(process.execPath, [...desktopArgs, '--verify-only']);
   if (values.publish) {
     const common = gitText('rev-parse', '--path-format=absolute', '--git-common-dir');
     if (gitText('rev-parse', '--absolute-git-dir') === common) throw new Error('Publication requires an isolated worktree');
@@ -79,6 +97,10 @@ try {
       if (readReleaseSnapshot(JSON.parse(readFileSync(candidates, 'utf8')), { productId }).candidatesDigest !== expectedDigest) {
         throw new Error('Candidate range changed while acquiring the publication lock');
       }
+      if (desktopArgs) {
+        invoke(process.execPath, desktopArgs);
+        cleanCurrentMain(head);
+      }
       if (version) invoke(process.execPath, ['scripts/android-release-train.mjs', 'publish', version]);
       cleanCurrentMain(head);
       if (values.web) invoke('bash', ['scripts/publish-web-app.sh'], { ...process.env, WEB_PUBLISH_VERIFY_PUBLIC: '1' });
@@ -86,7 +108,8 @@ try {
       rmdirSync(lock);
     }
   }
-} catch (error) {
-  console.error(`Hermes publication gate: ${error.message}`);
+} catch {
+  console.error('HR-RELEASE-009 发布检查或执行未完成，请核对产物、索引和发布记录再重试。' +
+    ' Release incomplete. Check artifacts, indexes and release history before retrying. Retryable after reconciliation.');
   process.exitCode = 1;
 }

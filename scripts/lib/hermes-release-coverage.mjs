@@ -1,7 +1,7 @@
 import { candidateIdentity } from './missiongo-release-snapshot.mjs';
 
 const sha = /^[0-9a-f]{40}$/;
-const publishers = new Map([['android', 'android'], ['androidApp', 'android'], ['web', 'web']]);
+const publishers = new Map([['android', 'android'], ['androidApp', 'android'], ['web', 'web'], ['macosApp', 'macosApp']]);
 
 export function releaseTargets(artifacts) {
   if (!Array.isArray(artifacts) || artifacts.length === 0) throw new Error('Missing required release artifacts');
@@ -40,4 +40,17 @@ export async function checkReleaseCoverage({ snapshot, repository, targetHead, a
     }
   }
   return { ready: results.every(result => result.covered), results };
+}
+
+// Only pass the six documented operator inputs to the internal publisher.
+export function desktopPublication(config, receipt, head, version) {
+  const keys = ['receipt', 'dmg', 'notes-file', 'evidence-dir', 'ssh-target', 'compatibility'];
+  if (Object.keys(config).length !== keys.length ||
+      keys.some(key => typeof config[key] !== 'string' ||
+        !(key === 'ssh-target' ? /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$/.test(config[key]) : config[key].startsWith('/'))) ||
+      !sha.test(head) || receipt.sourceCommit !== head || receipt.stage !== 'internal-test-package-verified' ||
+      !/^\d+\.\d+\.\d+$/.test(version) || receipt.version !== version ||
+      !/^[a-f0-9]{64}$/.test(receipt.sha256)) throw new Error('Invalid Desktop publication inputs');
+  return ['website/scripts/publish-desktop-internal.mjs', '--expected-sha256', receipt.sha256,
+    ...keys.flatMap(key => ['--' + key, config[key]])];
 }

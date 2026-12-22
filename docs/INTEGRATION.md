@@ -118,8 +118,14 @@ Hermes GO 的发布前置走本仓库的 `node scripts/release-readiness.mjs --c
 使用包含最新 `origin/main` 的独立工作树。输入保持完整，包括无需发布记录。合并后传入原批次完整工具响应，预检用其中的 `recovery` 核对候选身份转换。该入口只读，绑定当前 GitHub
 主线、实际 PR head、冻结范围及本仓库发布工具的 Git 对象。它不要求覆盖其他产品的全机发布工具安装。
 
-对本仓库的 Android 和 Web 批次，`node scripts/hermes-release-publish.mjs` 校验精确 `--head`、全量
-`--candidates`、同份候选的 `--candidates-digest` 与产物范围（`--android-version <version>` 和／或
-`--web`）。默认只检查。经发布授权后加 `--publish`，仍走 Android 官方标签发布与 Web 原子切换。
+对本仓库的 Android、Desktop 内测和 Web 批次，`node scripts/hermes-release-publish.mjs` 校验精确 `--head`、全量
+`--candidates`、同份候选的 `--candidates-digest` 与产物范围（`--android-version <version>` 、`--desktop-version <version> --desktop-config <file>` 和／或
+`--web`）。默认只检查。经发布授权后加 `--publish`，依次执行所选的 Desktop 内测发布、Android 官方标签发布与 Web 原子切换。
 它要求每条待发布交付的实际合并提交都包含在本次产物来源中。遇到未知来源、范围或其他产物时停止。
 发布后还必须独立核实公开产物并完成原批次逐项交接。成功退出不能代替发布凭据或人工验收。
+
+无条目交付由原批次 recovery 的唯一转换核对交付 ID、修订、PR、head 和落地提交。
+Desktop 配置是本机 JSON，字段为 receipt、dmg、notes-file、evidence-dir、compatibility（绝对路径）
+及 ssh-target（user@host）。使用当前主线新包的验证回执。默认只读核验 DMG、签名和兼容证据。
+正式发布由官网内测入口完成上传与索引回读。多端无法原子发布，任一失败即停止，核实已生效的索引、
+标签与凭据后再决定后续范围，禁止直接重跑全批。

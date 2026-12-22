@@ -88,6 +88,10 @@ export async function fetchAndroidCatalog(fetchImpl = fetch) {
 export async function runPreflight(profile, {env = process.env, root = ROOT, fetchImpl = fetch} = {}) {
   checkInputs(profile, env);
   if (profile !== 'android') return;
+  await checkAndroidRelease({ root, fetchImpl });
+}
+
+export async function checkAndroidRelease({ root = ROOT, fetchImpl = fetch } = {}) {
   let version;
   try {
     version = parseGradleVersions(readFileSync(path.join(root, 'android/app/build.gradle.kts'), 'utf8'));
@@ -98,6 +102,7 @@ export async function runPreflight(profile, {env = process.env, root = ROOT, fet
     validateNotes(description.releaseNotes);
   } catch { refuse('android_metadata_invalid'); }
   checkAndroidCatalog(version, await fetchAndroidCatalog(fetchImpl));
+  return version;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

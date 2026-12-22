@@ -693,3 +693,9 @@ stale evidence fails closed. Completed immutable historical Desktop receipts thr
 a bounded retry path; a new candidate cannot use it. See
 [HG-258](HG_258_DESKTOP_UPDATE_CLOSURE.md) for generation, recovery and remaining physical gates.
 This change does not allocate a version, authorize publication, or establish notarization.
+
+### 0.2.55 / build 58 internal candidate
+
+External Dashboard detection and upgrade target checks. Use the internal ad-hoc channel and
+current component combination evidence. The batch gate pins the receipt hash with
+`--expected-sha256` and runs `--verify-only` for dry runs before any upload. See docs/INTEGRATION.md.

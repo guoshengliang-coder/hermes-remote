@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 
 const files = [
+  'website/scripts/publish-desktop-internal.mjs',
+  'website/src/internal-dmg-publication.mjs',
+  'scripts/verify-desktop-update-combination.mjs',
+  'scripts/release-preflight.mjs',
   'scripts/release-readiness.mjs',
   'scripts/hermes-release-publish.mjs',
   'scripts/lib/hermes-release-tools.mjs',
@@ -27,7 +31,7 @@ export function inspectReleaseTools(base, git) {
     return { file, actual, expected, matches: actual === expected };
   });
   return { inventory, verified: inventory.every(file => file.matches),
-    capabilities: ['coverage-v2', 'live-github-integration', 'android-official-release-train', 'web-atomic-publisher'] };
+    capabilities: ['coverage-v2', 'live-github-integration', 'android-official-release-train', 'web-atomic-publisher', 'desktop-internal-publisher'] };
 }
 
 export function verifyPullRequestState(pr, { expectedHead, base, reference, git }) {

@@ -118,6 +118,7 @@ export function comparePublicationScope(batch, snapshot, recovery) {
   if (frozen.size !== scope.candidates.length) throw new Error('Frozen scope repeats a candidate');
   const transitions = recovery?.batchId === batch.id && recovery?.publicationIdentity?.unchanged === true
     ? recovery.publicationIdentity.transitions ?? [] : [];
+  const verifiedSelections = new Set();
   const current = new Set();
   const differences = [];
   for (const candidate of snapshot.candidates) {
@@ -131,19 +132,26 @@ export function comparePublicationScope(batch, snapshot, recovery) {
     const entry = batch.entries.find(value => value.id === transition?.deliveryId);
     const item = recovery?.entries?.find(value => value.deliveryId === transition?.deliveryId)
       ?.items?.find(value => value.itemKey === candidate.itemKey);
-    const successor = !row && [undefined, 'item'].includes(candidate.kind) &&
+    const itemMatches = [undefined, 'item'].includes(candidate.kind) &&
       [transition?.developmentEventId, transition?.roundKey, transition?.itemScope]
         .every(value => typeof value === 'string' && value.trim().length > 0) &&
+      transition.itemKey === candidate.itemKey && transition.developmentEventId === candidate.developmentEventId &&
+      transition.roundKey === candidate.roundKey && entry?.itemScopes?.[candidate.itemKey] === transition.itemScope &&
+      item?.developmentEventId === transition.developmentEventId && item.roundKey === transition.roundKey &&
+      item.revision === candidate.expectedRevision;
+    const standaloneMatches = candidate.kind === 'delivery' && !candidate.itemKey &&
+      entry?.itemKeys?.length === 0 && !prior?.pendingItemKeys?.length &&
+      candidate.deliveryId === transition?.deliveryId && candidate.expectedRevision === transition?.revision &&
+      entry.pullRequestUrl === candidate.pullRequestUrl && !transition.itemKey && !transition.developmentEventId;
+    const successor = !row && (itemMatches || standaloneMatches) &&
+      sha.test(result?.head) && sha.test(result?.commit) &&
       prior?.selected && selected.has(prior.deliveryId) &&
       prior.identity === `selection:${prior.deliveryId}` && prior.deliveryId === transition?.deliveryId &&
       prior.expectedRevision === transition.revision && result?.status === 'merged' &&
       result.head === transition.head && result.commit === transition.commit && entry?.executionHead === result.head &&
-      transition.itemKey === candidate.itemKey && transition.developmentEventId === candidate.developmentEventId &&
-      transition.roundKey === candidate.roundKey && entry.itemScopes?.[candidate.itemKey] === transition.itemScope &&
-      item?.developmentEventId === transition.developmentEventId && item.roundKey === transition.roundKey &&
-      item.revision === candidate.expectedRevision &&
       prior.completion?.kind === 'github' && candidate.completion?.kind === 'github' &&
       prior.completion.url === candidate.completion.url && candidate.pullRequestUrl === prior.completion.url;
+    if (successor) verifiedSelections.add(prior.deliveryId);
     if ((!successor && (!row || row.expectedRevision !== candidate.expectedRevision)) ||
         digest((successor ? prior : row)?.requiredArtifacts ?? null) !== digest(candidate.requiredArtifacts ?? null)) {
       differences.push(identity);
@@ -157,6 +165,9 @@ export function comparePublicationScope(batch, snapshot, recovery) {
     if (!inBatch && !current.has(row.identity)) differences.push(row.identity);
     if (inBatch) {
       const entry = batch.entries.find(candidate => candidate.id === row.deliveryId);
+      if (batch.results?.[row.deliveryId]?.status === 'merged' && !verifiedSelections.has(row.deliveryId)) {
+        differences.push(row.identity);
+      }
       const selection = batch.selection.find(candidate => candidate.id === row.deliveryId);
       if (!entry || row.expectedRevision !== selection?.revision ||
           digest(row.requiredArtifacts ?? null) !== digest(entry.requiredArtifacts ?? null)) differences.push(row.identity);
