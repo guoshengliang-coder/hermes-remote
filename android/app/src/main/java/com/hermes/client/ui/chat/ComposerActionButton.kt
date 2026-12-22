@@ -30,6 +30,7 @@ internal fun ComposerActionButton(
     language: AppLanguage,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    queueing: Boolean = false,
 ) {
     IconButton(onClick = onClick, enabled = enabled, modifier = modifier.size(48.dp)) {
         Surface(
@@ -41,7 +42,11 @@ internal fun ComposerActionButton(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = if (isStop) Icons.Rounded.Stop else SendUpIcon,
-                    contentDescription = if (isStop) localized(language, "停止", "Stop") else localized(language, "发送", "Send"),
+                    contentDescription = when {
+                        isStop -> localized(language, "停止", "Stop")
+                        queueing -> localized(language, "加入待发送队列", "Add to send queue")
+                        else -> localized(language, "发送", "Send")
+                    },
                     modifier = Modifier.size(24.dp),
                     tint = if (enabled) ComposerActionInk else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 )

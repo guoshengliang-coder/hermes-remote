@@ -112,6 +112,18 @@ class ChatRepositoryTest {
         }
     }
 
+    @Test fun queuedSubmitRequestsNonInterruptingDelivery() = runTest {
+        val client = mockk<HermesGatewayClient>(relaxed = true)
+        coEvery { client.call(any(), any()) } returns JsonPrimitive("ok")
+        val repo = ChatRepository(client)
+
+        repo.submit(sessionId = "s1", text = "wait", queueOnly = true)
+        repo.submit(sessionId = "s1", text = "normal")
+
+        coVerify(exactly = 1) { client.call("prompt.submit", match { it["queued"] == JsonPrimitive(true) }) }
+        coVerify(exactly = 1) { client.call("prompt.submit", match { "queued" !in it }) }
+    }
+
     // Regression: a new chat created with no profile is bound to the gateway's DEFAULT profile,
     // so its messages land in a db the (active-profile-scoped) session list never scans → the chat
     // is invisible in both the Android and Desktop apps. session.create MUST carry the active profile.
