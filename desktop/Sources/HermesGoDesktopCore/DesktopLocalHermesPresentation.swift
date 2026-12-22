@@ -8,14 +8,17 @@ public struct DesktopLocalHermesPresentation: Equatable, Sendable {
     public let detail: String
     public let version: String
     public let canOpen: Bool
+    public let externalDetail: String?
+    public var versionLabel: String { externalDetail == nil ? "Hermes 版本" : "Dashboard 安装版本" }
     public let managementDetail: String?
     public let managementLabel: String?
 
-    public init(detection: DesktopLocalHermesDetection?, health: ComponentHealth?, hasManagedInstallation: Bool, now: Date = Date()) {
+    public init(detection: DesktopLocalHermesDetection?, health: ComponentHealth?, hasManagedInstallation: Bool, external: ExternalDashboardVersions? = nil, now: Date = Date()) {
         let health = health.flatMap { AccountDeviceHealth.isFresh($0.checkedAt, now: now) ? $0 : nil }
-        version = detection?.installation?.version ?? "版本未识别"
-        managementLabel = hasManagedInstallation ? "由 Desktop 管理" : nil
-        if case .unsupported = detection {
+        externalDetail = external.map { "源码版本 \($0.source) · 托管服务版本待确认。请通过原安装工具更新 Dashboard，Desktop 一键升级已停用。" }
+        version = external?.dashboard ?? detection?.installation?.version ?? "版本未识别"
+        managementLabel = external != nil ? "外部管理" : (hasManagedInstallation ? "由 Desktop 管理" : nil)
+        if external == nil, case .unsupported = detection {
             managementDetail = "安装信息未通过识别，自动升级暂不可用。请查看检测原因。（HR-MIGRATE-008）"
         } else { managementDetail = nil }
         canOpen = health?.level == .healthy
@@ -23,6 +26,10 @@ public struct DesktopLocalHermesPresentation: Equatable, Sendable {
             level = managementDetail == nil ? .healthy : .degraded
             title = managementDetail == nil ? "服务已就绪" : "服务可用，升级受限"
             detail = "Hermes 服务与本机认证检查已通过，模型配置单独显示。"
+        } else if external != nil && (health == nil || health?.level == .checking) {
+            level = .checking
+            title = "已安装，待验证"
+            detail = "正在确认本机 Hermes 服务是否可用。"
         } else if let health, health.level != .checking {
             level = health.level == .unavailable ? .checking : .failed
             title = "暂时无法使用"

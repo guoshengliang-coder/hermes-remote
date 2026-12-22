@@ -8,6 +8,15 @@ public actor DesktopHermesUpgradeSession {
     private var key: String?
     private var receipts: [String] = []
     private var busy = false
+    private var boundDirectories: (commit: String, ids: [DesktopLocalHermesDetector.DirectoryIdentity])?
+
+    func bind(_ directories: [DesktopLocalHermesDetector.DirectoryIdentity], to target: DesktopHermesUpgradeTarget) throws {
+        if let boundDirectories, boundDirectories.commit == target.commit, boundDirectories.ids != directories {
+            throw DesktopHermesUpgradeError.preflightBlocked
+        }
+        boundDirectories = (target.commit, directories)
+    }
+
     private let evidence: Evidence
     public init(paths: DesktopLocalHermesPaths) {
         evidence = { step, target in Self.evidence(step: step, target: target, paths: paths) }

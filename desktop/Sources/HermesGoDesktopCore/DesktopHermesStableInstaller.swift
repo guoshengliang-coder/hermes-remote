@@ -44,6 +44,9 @@ public struct DesktopHermesStableInstaller: Sendable {
                          output: @escaping @Sendable (String) -> Void,
                          activity: @escaping @Sendable (DesktopHermesUpgradeStep, DesktopHermesUpgradeActivity) -> Void) async throws {
         guard getuid() != 0 else { throw DesktopHermesInstallFailure.runningAsRoot }
+        let detector = DesktopLocalHermesDetector(paths: paths)
+        let directories = try detector.requireLocalUpgradeTarget()
+        try await session.bind(directories, to: target)
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("hermes-stable-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: work) }
@@ -62,6 +65,7 @@ public struct DesktopHermesStableInstaller: Sendable {
         try Data(DesktopHermesUpgradeNetwork.gitWrapper.utf8).write(to: git)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git.path)
         environment["PATH"] = bin.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
+        try detector.requireLocalUpgradeTarget(matching: directories)
         let manifestRun = try await runner.run(executable: URL(fileURLWithPath: "/bin/bash"),
             arguments: [script.path, "--manifest"], environment: environment,
             workingDirectory: paths.homeDirectory, onLine: { output(SecretRedactor.redact($0)) })
@@ -78,6 +82,7 @@ public struct DesktopHermesStableInstaller: Sendable {
             let name = step.rawValue
             try Task.checkCancellation()
             await progress(step)
+            try detector.requireLocalUpgradeTarget(matching: directories)
             let result = try await runner.run(executable: URL(fileURLWithPath: "/bin/bash"),
                 arguments: [script.path, "--stage", name, "--non-interactive", "--json"] + common,
                 environment: environment, workingDirectory: paths.homeDirectory,

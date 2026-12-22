@@ -94,6 +94,70 @@ final class DesktopHermesUpgradeDownloadTests: XCTestCase {
         XCTAssertNil(DesktopHermesUpgradeOutput.substep("secret value from arbitrary log"))
         XCTAssertEqual(DesktopHermesUpgradeOutput.substep("→ Packaging the desktop app…"), "打包 Hermes 客户端")
     }
+    func testRetryRefusesDifferentDirectoryAtOriginalPath() async throws {
+        let home = try fixtureHome(); defer { try? FileManager.default.removeItem(at: home) }
+        let paths = try DesktopLocalHermesPaths(homeDirectory: home, systemEntrypoints: [])
+        let runner = RetryStageRunner(failure: .repository)
+        let installer = DesktopHermesStableInstaller(paths: paths, proxy: .none, runner: runner, fetcher: DownloadScript())
+        do {
+            try await installer.run(target: target, progress: { _ in }, output: { _ in })
+            XCTFail("expected first attempt to fail")
+        } catch DesktopHermesInstallFailure.stageFailed {}
+        try FileManager.default.moveItem(at: paths.checkoutRoot, to: home.appendingPathComponent("old"))
+        try FileManager.default.createDirectory(at: paths.checkoutRoot, withIntermediateDirectories: false)
+        do {
+            try await installer.run(target: target, progress: { _ in }, output: { _ in })
+            XCTFail("retry must not upgrade a replacement checkout")
+        } catch DesktopHermesUpgradeError.preflightBlocked {}
+        let stages = await runner.stages
+        XCTAssertEqual(stages, ["repository"])
+    }
+
+    func testCheckoutReplacementAfterManifestBlocksAllStages() async throws {
+        for symlink in [true, false] {
+            let home = try fixtureHome(); defer { try? FileManager.default.removeItem(at: home) }
+            let paths = try DesktopLocalHermesPaths(homeDirectory: home, systemEntrypoints: [])
+            let runner = RetryStageRunner(failure: .products)
+            let installer = DesktopHermesStableInstaller(paths: paths, proxy: .none, runner: runner, fetcher: DownloadScript())
+            do {
+                try await installer.run(target: target, progress: { step in
+                    guard step == .repository else { return }
+                    do {
+                        let fm = FileManager.default
+                        let old = home.appendingPathComponent("old")
+                        try fm.moveItem(at: paths.checkoutRoot, to: old)
+                        if symlink { try fm.createSymbolicLink(at: paths.checkoutRoot, withDestinationURL: old) }
+                        else { try fm.createDirectory(at: paths.checkoutRoot, withIntermediateDirectories: false) }
+                    } catch { XCTFail("fixture swap failed") }
+                }, output: { _ in })
+                XCTFail("replacement must block execution")
+            } catch DesktopHermesUpgradeError.preflightBlocked {}
+            let stages = await runner.stages
+            XCTAssertTrue(stages.isEmpty)
+        }
+    }
+
+    func testDashboardAppearingAfterManifestBlocksRepositoryWrite() async throws {
+        let home = try fixtureHome(); defer { try? FileManager.default.removeItem(at: home) }
+        let paths = try DesktopLocalHermesPaths(homeDirectory: home, systemEntrypoints: [])
+        let runner = RetryStageRunner(failure: .products)
+        let installer = DesktopHermesStableInstaller(paths: paths, proxy: .none, runner: runner, fetcher: DownloadScript())
+        try FileManager.default.createDirectory(at: paths.launchAgentsRoot, withIntermediateDirectories: true)
+        let data = try PropertyListSerialization.data(fromPropertyList: ["ProgramArguments": ["/external/hermes"]],
+                                                       format: .xml, options: 0)
+        do {
+            try await installer.run(target: target, progress: { step in
+                if step == .repository {
+                    do { try data.write(to: paths.launchAgentsRoot.appendingPathComponent("ai.hermes.dashboard.plist")) }
+                    catch { XCTFail("fixture write failed") }
+                }
+            }, output: { _ in })
+            XCTFail("installer should stop")
+        } catch DesktopHermesUpgradeError.preflightBlocked {}
+        let stages = await runner.stages
+        XCTAssertTrue(stages.isEmpty)
+    }
+
     func testRetryRunsOnlyFailedAndRemainingStagesAndUsesFreshProxy() async throws {
         let home = try fixtureHome(); defer { try? FileManager.default.removeItem(at: home) }
         let proof = ProofBox()
@@ -212,7 +276,7 @@ final class DesktopHermesUpgradeDownloadTests: XCTestCase {
 
     func fixtureHome() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".hermes/hermes-agent"), withIntermediateDirectories: true)
         return root
     }
 }
