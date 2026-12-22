@@ -57,8 +57,14 @@ public final class DesktopHermesVersionManager: ObservableObject {
         })
     }
     public var isRunning: Bool { phase == .installing || phase == .checkingRuntime }
+    private var canRetryInstallation: Bool {
+        switch installation {
+        case .usable, .unsupported(.incompleteInstallation, _): return true
+        default: return false
+        }
+    }
     public var canUpgrade: Bool {
-        !isRunning && !isChecking && (retryTarget != nil || (installation?.installation != nil && hasNewerStable))
+        !isRunning && !isChecking && ((retryTarget != nil && canRetryInstallation) || (installation?.installation != nil && hasNewerStable))
     }
     public var target: DesktopHermesUpgradeTarget? { retryTarget ?? report?.latestStable }
     public var hasNewerStable: Bool {
@@ -103,7 +109,7 @@ public final class DesktopHermesVersionManager: ObservableObject {
             if let current = installation?.installation {
                 guard !DesktopLocalHermesDetector.version(target.version, isOlderThan: current.version)
                 else { throw DesktopHermesUpgradeError.preflightBlocked }
-            } else if !isRetry {
+            } else if !isRetry || !canRetryInstallation {
                 throw DesktopHermesUpgradeError.preflightBlocked
             }
             try await execute(target, { [weak self] value in
@@ -123,6 +129,11 @@ public final class DesktopHermesVersionManager: ObservableObject {
             else { throw DesktopHermesUpgradeError.checkFailed }
             retryTarget = nil
             upgradedAt = Date()
+        } catch DesktopHermesUpgradeError.preflightBlocked {
+            retryTarget = nil
+            installation = await detect()
+            issue = DesktopHermesUpgradeError.preflightBlocked.issue
+            phase = .failed; progress = ""; return
         } catch {
             appendOutput("升级执行失败：\(String(describing: error))")
             installation = await detect()

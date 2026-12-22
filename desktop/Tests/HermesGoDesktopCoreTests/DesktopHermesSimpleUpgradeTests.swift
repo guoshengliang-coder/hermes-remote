@@ -59,6 +59,20 @@ final class DesktopHermesSimpleUpgradeTests: XCTestCase {
         XCTAssertEqual(manager.issue?.code, .hermesUpdateExecutionFailed)
         XCTAssertTrue(manager.canUpgrade, "same version but failed commit check must remain retryable")
     }
+    @MainActor func testRetryCannotUseCachedTargetAfterExternalDashboardAppears() async {
+        let state = UpgradeState(Self.installation())
+        let manager = DesktopHermesVersionManager(checker: .init(fetcher: FixedRelease(target: Self.target)),
+            detect: { await state.current() }, execute: { _, _, _ in
+                if await state.updates != 0 { XCTFail("retry launched installer") }
+                await state.updated(.unsupported(.nonStandardLocation, detail: "external dashboard"))
+                throw URLError(.networkConnectionLost)
+            })
+        await manager.check()
+        await manager.upgrade { [] }
+        await manager.upgrade { [] }
+        XCTAssertFalse(manager.canUpgrade)
+    }
+
     @MainActor func testInterruptedDependenciesRemainRetryableWhenDetectionIsIncomplete() async {
         let state = UpgradeState(Self.installation())
         let manager = DesktopHermesVersionManager(checker: .init(fetcher: FixedRelease(target: Self.target)), detect: { await state.current() }, execute: { target, _, _ in
@@ -239,7 +253,7 @@ final class DesktopHermesSimpleUpgradeTests: XCTestCase {
     }
     func testInstallerUsesExactCommitAndStopsAtFirstFailedStage() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".hermes/hermes-agent"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
         let runner = StageRunner(fails: "python-deps")
         let installer = DesktopHermesStableInstaller(paths: try .init(homeDirectory: home), proxy: .init(), runner: runner, fetcher: ScriptFixture(), inheritedEnvironment: ["OPENAI_API_KEY": "private"])
@@ -258,7 +272,7 @@ final class DesktopHermesSimpleUpgradeTests: XCTestCase {
     }
     func testActualProcessRunnerExecutesOfficialStageProtocolAdapter() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".hermes/hermes-agent"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
         let installer = DesktopHermesStableInstaller(paths: try .init(homeDirectory: home), proxy: .init(), fetcher: ScriptFixture(), inheritedEnvironment: [:])
         let steps = UpgradeSteps()

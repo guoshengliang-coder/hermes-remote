@@ -6,6 +6,53 @@ import XCTest
 // MARK: - Detection
 
 final class DesktopLocalHermesDetectorTests: XCTestCase {
+    func testExternalDashboardIsDisplayOnlyAndDoesNotMaskHealth() throws {
+        let home = try LocalHermesHome()
+        try home.prepareDashboard()
+        let detector = home.detector()
+        XCTAssertEqual(home.reason(), .nonStandardLocation)
+        XCTAssertNil(home.detect().installation)
+        XCTAssertThrowsError(try detector.requireLocalUpgradeTarget())
+        let versions = try XCTUnwrap(detector.externalDashboardVersions())
+        XCTAssertEqual(versions.dashboard, "1.0.2")
+        XCTAssertEqual(versions.source, "0.22.5")
+        for level in [HealthLevel.healthy, .failed, .checking] {
+            let view = DesktopLocalHermesPresentation(detection: home.detect(),
+                health: ComponentHealth(component: .hermes, level: level, detail: "fixture", checkedAt: Date()),
+                hasManagedInstallation: true, external: versions)
+            XCTAssertEqual(view.level, level)
+            XCTAssertEqual(view.canOpen, level == .healthy)
+            XCTAssertEqual(view.version, "1.0.2")
+            XCTAssertEqual(view.versionLabel, "Dashboard 安装版本")
+            XCTAssertEqual(view.managementLabel, "外部管理")
+            XCTAssertTrue(view.externalDetail?.contains("源码版本 0.22.5") == true)
+            XCTAssertNil(view.managementDetail)
+        }
+        try home.writeLaunchAgent("ai.hermes.other.plist", ["ProgramArguments": ["/other/hermes"]])
+        XCTAssertNil(detector.externalDashboardVersions())
+    }
+
+    func testExternalDashboardRejectsMismatchedStampUnsafePermissionsAndLinks() throws {
+        let home = try LocalHermesHome()
+        let detector = home.detector()
+        try home.prepareDashboard(version: "1.0.3")
+        XCTAssertNil(detector.externalDashboardVersions())
+        try home.prepareDashboard(extra: ["--unexpected"])
+        XCTAssertNil(detector.externalDashboardVersions())
+        try home.prepareDashboard()
+        let stamp = home.path(".hermes/runtimes/hermes-agent-1.0.2/install-stamp.json")
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o666], ofItemAtPath: stamp)
+        XCTAssertNil(detector.externalDashboardVersions())
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stamp)
+        try fm.moveItem(atPath: stamp, toPath: home.path("foreign"))
+        try fm.createSymbolicLink(atPath: stamp, withDestinationPath: home.path("foreign"))
+        XCTAssertNil(detector.externalDashboardVersions())
+        try home.write("Library/LaunchAgents/ai.hermes.dashboard.plist", "broken")
+        XCTAssertThrowsError(try detector.requireLocalUpgradeTarget())
+        XCTAssertNil(home.detect().installation)
+    }
+
     func testSourceStampIdentifiesNewHermesWithoutImportingItsLazyVersion() throws {
         let home = try LocalHermesHome()
         try home.prepareStampedPM()
@@ -1206,6 +1253,19 @@ private final class LocalHermesHome {
         stamp.merge(overrides) { _, new in new }
         let data = try JSONSerialization.data(withJSONObject: stamp, options: [.sortedKeys])
         try write(".hermes/hermes-agent/install-stamp.json", String(decoding: data, as: UTF8.self))
+    }
+
+    func prepareDashboard(version: String = "1.0.2", extra: [String] = []) throws {
+        try prepareStampedPM()
+        let runtime = ".hermes/runtimes/hermes-agent-1.0.2"
+        let entry = runtime + "/.venv/bin/hermes"
+        try write(entry, "#!/bin/sh\nexit 1", mode: 0o711)
+        let stamp: [String: Any] = ["schemaVersion": 2, "source": "local", "commit": "",
+            "baseVersion": version, "updateMechanism": "external", "payload": "bootstrap"]
+        try write(runtime + "/install-stamp.json", String(decoding: JSONSerialization.data(withJSONObject: stamp), as: UTF8.self))
+        try writeLaunchAgent("ai.hermes.dashboard.plist", ["Label": "ai.hermes.dashboard",
+            "ProgramArguments": [path(entry), "dashboard", "--host", "127.0.0.1", "--port", "9119",
+                                 "--skip-build", "--isolated"] + extra])
     }
 
     func writeLaunchAgent(_ name: String, _ object: [String: Any]) throws {

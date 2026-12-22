@@ -124,8 +124,10 @@ struct DiagnosticsView: View {
                 LabeledContent("Desktop 应用", value: model.appVersion)
                 LabeledContent("已安装后台运行包", value: model.installedManagedVersion ?? "尚未确认")
                 LabeledContent("后台 Agent", value: model.agentPresentation.health.detail)
-                LabeledContent("本机 Hermes", value: model.localHermesPresentation.version)
-                if case .unsupported(let reason, let detail) = model.localHermesDetection {
+                LabeledContent(model.localHermesPresentation.versionLabel, value: model.localHermesPresentation.version)
+                if let detail = model.localHermesPresentation.externalDetail {
+                    Text(detail)
+                } else if case .unsupported(let reason, let detail) = model.localHermesDetection {
                     Text(SecretRedactor.redact("\(reason.rawValue): \(detail)")).textSelection(.enabled)
                 }
                 if let preflight = model.componentPreflightPresentation {
@@ -152,7 +154,7 @@ struct DiagnosticsView: View {
         }.padding(20).frame(maxWidth: .infinity, alignment: .leading).hermesCard()
     }
     private var operationIssues: [DesktopIssue] {
-        [model.localHermesIssue, model.managedBootstrapIssue, model.componentBootstrapIssue,
+        [model.visibleHermesIssue, model.managedBootstrapIssue, model.componentBootstrapIssue,
          model.serviceRepairNeeded ? nil : model.serviceRepairIssue, model.appUpdateIssue].compactMap { $0 }
     }
     private func checkTime(_ date: Date?) -> String {

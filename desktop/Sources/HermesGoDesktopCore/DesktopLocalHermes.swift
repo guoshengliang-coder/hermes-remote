@@ -1,4 +1,5 @@
 import Darwin
+import Network
 import Foundation
 
 /// Where a standard upstream Hermes install lives for one macOS user.
@@ -186,6 +187,12 @@ public enum DesktopLocalHermesDetection: Equatable, Sendable {
     }
 }
 
+/// Read-only evidence. Neither version grants authority to run or upgrade a checkout.
+public struct ExternalDashboardVersions: Sendable, Equatable {
+    public let dashboard: String
+    public let source: String
+}
+
 /// Decides whether this Mac already has a Hermes that Hermes GO may run instead of its own copy.
 ///
 /// Conservative by construction: every branch that is not the plain standard layout ends in
@@ -220,7 +227,75 @@ public struct DesktopLocalHermesDetector: Sendable {
         self.currentUserID = currentUserID
     }
 
+    private static let dashboardName = "ai.hermes.dashboard.plist"
+
     public func detect() -> DesktopLocalHermesDetection {
+        detectSource(excludingDashboard: false)
+    }
+
+    public func externalDashboardVersions() -> ExternalDashboardVersions? {
+        let plist = paths.launchAgentsRoot.appendingPathComponent(Self.dashboardName)
+        guard isOwnedDirectory(paths.launchAgentsRoot),
+              let data = ownedFile(plist),
+              let object = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              object["Label"] as? String == "ai.hermes.dashboard", object["Program"] == nil,
+              let args = object["ProgramArguments"] as? [String], args.count == 8,
+              object["EnvironmentVariables"] == nil || object["EnvironmentVariables"] is [String: String],
+              args[1] == "dashboard", args[2] == "--host", IPv4Address(args[3]) != nil,
+              args[4] == "--port", let port = UInt16(args[5]), port > 0,
+              args.suffix(2) == ["--skip-build", "--isolated"] else { return nil }
+
+        let runtimes = paths.hermesHome.appendingPathComponent("runtimes")
+        let root = URL(fileURLWithPath: args[0]).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let bin = root.appendingPathComponent(".venv/bin")
+        let command = bin.appendingPathComponent("hermes")
+        guard root.deletingLastPathComponent().path == runtimes.path,
+              command.path == args[0], command.resolvingSymlinksInPath().path == command.path,
+              [paths.hermesHome, runtimes, root, bin.deletingLastPathComponent(), bin].allSatisfy(isOwnedDirectory),
+              isSafeExecutable(command),
+              let stampData = ownedFile(root.appendingPathComponent("install-stamp.json")),
+              let stamp = try? JSONDecoder().decode(SourceInstallStamp.self, from: stampData),
+              stamp.schemaVersion == 2, stamp.source == "local", stamp.updateMechanism == "external",
+              stamp.payload == "bootstrap", Self.validVersion(stamp.baseVersion),
+              root.lastPathComponent == "hermes-agent-" + stamp.baseVersion,
+              case .usable(let source) = detectSource(excludingDashboard: true)
+        else { return nil }
+        return ExternalDashboardVersions(dashboard: stamp.baseVersion, source: source.version)
+    }
+
+    private func ownedFile(_ url: URL) -> Data? {
+        var metadata = stat()
+        guard Darwin.lstat(url.path, &metadata) == 0, metadata.st_uid == currentUserID,
+              metadata.st_mode & 0o022 == 0 else { return nil }
+        return readSmallFile(url)
+    }
+
+    // During an interrupted upgrade the source itself may be incomplete. Still check
+    // external launchers before retrying, and again before each installer stage.
+    struct DirectoryIdentity: Equatable, Sendable {
+        let device: dev_t
+        let inode: ino_t
+    }
+
+    @discardableResult
+    func requireLocalUpgradeTarget(matching expected: [DirectoryIdentity]? = nil) throws -> [DirectoryIdentity] {
+        let directories = try [paths.hermesHome, paths.checkoutRoot].map { directory in
+            var metadata = stat()
+            guard Darwin.lstat(directory.path, &metadata) == 0,
+                  metadata.st_mode & S_IFMT == S_IFDIR, metadata.st_uid == currentUserID,
+                  metadata.st_mode & 0o022 == 0, directory.resolvingSymlinksInPath().path == directory.path
+            else { throw DesktopHermesUpgradeError.preflightBlocked }
+            return DirectoryIdentity(device: metadata.st_dev, inode: metadata.st_ino)
+        }
+        guard expected == nil || expected == directories,
+              customHermesHome() == nil, foreignInstall(checkoutPresent: true) == nil else {
+            throw DesktopHermesUpgradeError.preflightBlocked
+        }
+        return directories
+    }
+
+    private func detectSource(excludingDashboard: Bool) -> DesktopLocalHermesDetection {
         if let detail = customHermesHome() {
             return .unsupported(.customHermesHome, detail: detail)
         }
@@ -236,6 +311,9 @@ public struct DesktopLocalHermesDetector: Sendable {
         // Never fall back to a stale venv when PM's published command exists but is unsafe.
         let executable = entryExists(paths.publishedExecutable) ? paths.publishedExecutable : paths.executable
         guard entryExists(executable) else {
+            if let detail = foreignInstall(checkoutPresent: true) {
+                return .unsupported(.nonStandardLocation, detail: detail)
+            }
             return .unsupported(.incompleteInstallation, detail: "no published PM or legacy Hermes entrypoint")
         }
         let bin = executable.deletingLastPathComponent()
@@ -244,7 +322,7 @@ public struct DesktopLocalHermesDetector: Sendable {
               isSafeExecutable(executable), Self.isScriptSafePath(executable.path) else {
             return .unsupported(.unsafeInstallation, detail: "Hermes entrypoint is not a private executable file")
         }
-        if let detail = foreignInstall(checkoutPresent: true) {
+        if let detail = foreignInstall(checkoutPresent: true, excludingDashboard: excludingDashboard) {
             return .unsupported(.nonStandardLocation, detail: detail)
         }
         guard let identity = readGitIdentity() else {
@@ -334,7 +412,19 @@ public struct DesktopLocalHermesDetector: Sendable {
         return nil
     }
 
-    private func foreignInstall(checkoutPresent: Bool) -> String? {
+    private func foreignInstall(checkoutPresent: Bool, excludingDashboard: Bool = false) -> String? {
+        let dashboard = paths.launchAgentsRoot.appendingPathComponent(Self.dashboardName)
+        let agents = ownerLaunchAgents()
+        if entryExists(dashboard) {
+            guard agents.contains(where: { $0.name == Self.dashboardName }) else {
+                return "dashboard launch target could not be read"
+            }
+            guard let data = ownedFile(dashboard),
+                  let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                  let args = plist["ProgramArguments"] as? [String], let program = args.first,
+                  plist["Program"] == nil || plist["Program"] as? String == program
+            else { return "dashboard launch target could not be verified" }
+        }
         for root in paths.foreignInstallRoots where entryExists(root) {
             return "a separate install exists at \(root.path)"
         }
@@ -344,7 +434,8 @@ public struct DesktopLocalHermesDetector: Sendable {
             }
         }
         if checkoutPresent {
-            for plist in ownerLaunchAgents() {
+            for plist in agents {
+                if excludingDashboard && plist.name == Self.dashboardName { continue }
                 if plist.unverifiedWrapper {
                     return "\(plist.name) osascript target could not be verified; the launch script was not executed"
                 }
@@ -420,11 +511,15 @@ public struct DesktopLocalHermesDetector: Sendable {
               let stamp = try? JSONDecoder().decode(SourceInstallStamp.self, from: data),
               stamp.schemaVersion == 2, stamp.commit == commit,
               stamp.source == "git", stamp.updateMechanism == "self", stamp.payload == "bootstrap",
-              stamp.baseVersion != "0.0.0", stamp.baseVersion.utf8.count <= 64,
-              stamp.baseVersion.range(of: "\\A(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\z",
-                                      options: .regularExpression) != nil
+              Self.validVersion(stamp.baseVersion)
         else { return nil }
         return stamp.baseVersion
+    }
+
+    private static func validVersion(_ value: String) -> Bool {
+        value != "0.0.0" && value.utf8.count <= 64 &&
+            value.range(of: "\\A(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\z",
+                        options: .regularExpression) != nil
     }
 
     private struct SourceInstallStamp: Decodable {
