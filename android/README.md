@@ -544,6 +544,8 @@ remain in `docs/ANDROID_SMOKE.md`; Web scope is being clarified against the appr
   never invents an outcome; only thirty silent minutes plus two failed probes mark a run
   interrupted, so a row cannot spin forever after the Mac disappears. Manual refresh no longer
   queues behind a run: it asks first and reports「运行已结束」or「仍在运行 · 已运行 N 分钟」.
+- Version 0.1.213 adds a follow-up message queue, verifies manually selected first-turn models and
+  protects chat entry and background connections from timeouts.
 - Version 0.1.212 fixes the Android background connection timeout and falls back to periodic inbox
   sync (HG-277). It also recovers expired account access and reconnects to a reachable cloud-default
   Mac after sign-in (HG-278).
@@ -1340,7 +1342,7 @@ Gradle keeps its canonical APK at `app/build/outputs/apk/debug/app-debug.apk`. A
 build, the tester-facing APK is staged automatically as:
 
 ```text
-app/build/outputs/apk/distribution/debug/Hermes-Remote-0.1.212-debug.apk
+app/build/outputs/apk/distribution/debug/Hermes-Remote-0.1.213-debug.apk
 ```
 
 For every APK distributed to testers, increment `appVersionName` by one patch version and
