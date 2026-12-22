@@ -149,7 +149,12 @@ struct OverviewView: View {
                 HStack(spacing: 32) { hermesVersion; hermesVerification; HermesModelFact() }
                 VStack(alignment: .leading, spacing: 16) { hermesVersion; hermesVerification; HermesModelFact() }
             }
-            if let detail = model.localHermesPresentation.managementDetail {
+            if let external = model.localHermesPresentation.externalDetail {
+                Label(external, systemImage: "info.circle").font(.system(size: 13)).foregroundStyle(.secondary)
+                if let issue = model.visibleHermesIssue {
+                    issueLink(issue)
+                }
+            } else if let detail = model.localHermesPresentation.managementDetail {
                 Label(detail, systemImage: "exclamationmark.circle").font(.system(size: 13)).foregroundStyle(.secondary)
                 if let issue = model.localHermesIssue {
                     DisclosureGroup("查看检测原因") { issueLink(issue) }
@@ -186,7 +191,7 @@ struct OverviewView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(model.localHermesPresentation.version).font(.system(size: 22, weight: .medium))
                 .textSelection(.enabled)
-            Text("Hermes 版本").font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(model.localHermesPresentation.versionLabel).font(.system(size: 11)).foregroundStyle(.secondary)
             if let label = model.localHermesPresentation.managementLabel { Text(label).font(.system(size: 11)).foregroundStyle(.secondary) }
         }
     }

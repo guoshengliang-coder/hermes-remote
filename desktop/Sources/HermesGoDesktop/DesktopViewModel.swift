@@ -84,6 +84,7 @@ final class DesktopViewModel: ObservableObject {    @Published private(set) var 
     /// Which Hermes the managed service runs is reconciled on every refresh (local runtime mode,
     /// `docs/DESKTOP_PHASE0.md`). Its own slot because it is orthogonal to the bootstrap state
     /// machine, which clears its issue on most transitions.
+    @Published private(set) var externalDashboard: ExternalDashboardVersions?
     @Published private(set) var localHermesDetection: DesktopLocalHermesDetection?
     @Published private(set) var localHermesIssue: DesktopIssue?
     @Published private(set) var hermesInstallPhase: DesktopHermesInstallPhase = .hidden
@@ -711,9 +712,16 @@ final class DesktopViewModel: ObservableObject {    @Published private(set) var 
 
     var isDesktopUpdateRunning: Bool { desktopUpdateSequence.isRunning }
 
+    var visibleHermesIssue: DesktopIssue? {
+        if externalDashboard != nil && localHermesIssue?.code == .localHermesUnsupported {
+            return localManagedHermesHealth?.issue
+        }
+        return localHermesIssue ?? localManagedHermesHealth?.issue
+    }
+
     var localHermesPresentation: DesktopLocalHermesPresentation {
         DesktopLocalHermesPresentation(detection: localHermesDetection,
-            health: localManagedHermesHealth, hasManagedInstallation: installedManagedVersion != nil)
+            health: localManagedHermesHealth, hasManagedInstallation: installedManagedVersion != nil, external: externalDashboard)
     }
 
     /// Freeze the discovered release for this run; automatic checks cannot replace it mid-install.
@@ -1323,7 +1331,13 @@ final class DesktopViewModel: ObservableObject {    @Published private(set) var 
         }.value
         managedRecentLogs = managedLines
         if let detector = localHermesDetector {
-            localHermesDetection = await Task.detached(priority: .utility) { detector.detect() }.value
+            (localHermesDetection, externalDashboard) = await Task.detached(priority: .utility) {
+                let detection = detector.detect()
+                if case .unsupported(.nonStandardLocation, _) = detection {
+                    return (detection, detector.externalDashboardVersions())
+                }
+                return (detection, nil)
+            }.value
         }
 
         let checkedAt = Date()
@@ -2559,13 +2573,14 @@ final class DesktopViewModel: ObservableObject {    @Published private(set) var 
 
     func copyDiagnosticReport() {
         var lines = ["Desktop \(appVersion)", "Managed: \(installedManagedVersion ?? "unknown")",
-                     "Local Hermes: \(localHermesPresentation.version)"]
+                     "\(localHermesPresentation.versionLabel): \(localHermesPresentation.version)"]
         for check in diagnosticPresentation.checks {
             let item = check.health
             lines.append("\(check.title) [\(check.source)]: \(item.level.rawValue) — \(item.detail) — \(String(describing: item.checkedAt))")
         }
-        if case .unsupported(let reason, let detail) = localHermesDetection { lines.append("\(reason.rawValue): \(detail)") }
-        for issue in [localHermesIssue, managedBootstrapIssue, componentBootstrapIssue, serviceRepairIssue, appUpdateIssue, appUpdateTransactionIssue, accountIssue].compactMap({ $0 }) {
+        if let external = localHermesPresentation.externalDetail { lines.append(external) }
+        else if case .unsupported(let reason, let detail) = localHermesDetection { lines.append("\(reason.rawValue): \(detail)") }
+        for issue in [visibleHermesIssue, managedBootstrapIssue, componentBootstrapIssue, serviceRepairIssue, appUpdateIssue, appUpdateTransactionIssue, accountIssue].compactMap({ $0 }) {
             lines.append(issue.sanitizedDiagnostic)
         }
         lines.append(contentsOf: recentLogLines)
