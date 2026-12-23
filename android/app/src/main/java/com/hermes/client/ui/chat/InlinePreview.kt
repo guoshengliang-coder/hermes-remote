@@ -727,7 +727,7 @@ private fun InlinePreviewCard(
                                 onLink = {},
                                 // Unmeasured, the page lays out in a 1dp-tall frame so its height
                                 // is its content's, not the placeholder's; the placeholder covers it.
-                                modifier = Modifier.fillMaxWidth().height((measured ?: 1).dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height((measured ?: 1).dp),
                             )
                             if (measured == null) PreviewPlaceholder(Modifier.fillMaxWidth().height(placeholder.dp))
                         }
