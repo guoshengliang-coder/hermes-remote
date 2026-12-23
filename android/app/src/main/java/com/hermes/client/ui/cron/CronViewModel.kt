@@ -38,6 +38,7 @@ data class CronUiState(
     val jobs: List<CronJobDto> = emptyList(),
     val profile: String? = null,
     val loading: Boolean = true,
+    val sampledAt: Long = 0,
     val error: AppError? = null,
     val message: LocalizedText? = null,
 )
@@ -45,30 +46,50 @@ data class CronUiState(
 @HiltViewModel
 class CronViewModel @Inject constructor(
     private val tools: ToolsRepository,
-    private val profileManager: ProfileManager,
+    profileManager: ProfileManager,
+    private val cron: CronSnapshots = CronSnapshots(tools, profileManager),
 ) : ViewModel() {
     private val _state = MutableStateFlow(CronUiState())
     val state: StateFlow<CronUiState> = _state.asStateFlow()
 
+    private var displayed: CronSnapshots.Scope? = null
+    private var loadVersion = 0L
+
     init {
-        // Reload cron jobs whenever the selected profile changes — cron jobs are per-profile.
-        viewModelScope.launch { profileManager.active.collect { load() } }
+        viewModelScope.launch { cron.scopes.collect { load() } }
+        viewModelScope.launch {
+            cron.snapshots.collect { sample ->
+                if (sample != null && sample.scope === cron.scope()) show(sample)
+            }
+        }
+    }
+
+    private fun show(sample: CronSnapshots.Snapshot) {
+        val current = if (displayed === sample.scope) _state.value else CronUiState()
+        displayed = sample.scope
+        _state.value = current.copy(
+            jobs = sample.jobs, sampledAt = sample.sampledAt, profile = sample.scope.owner.profile,
+            loading = false, error = null,
+        )
     }
 
     fun load() = viewModelScope.launch {
-        val p = profileManager.active.value
-        val current = _state.value
-        _state.value = current.copy(
-            // A same-profile refresh keeps its stable rows. A profile switch must never flash the
-            // previous identity's schedules while the new list loads.
-            jobs = if (current.profile == p) current.jobs else emptyList(),
-            loading = true,
-            error = null,
-            profile = p,
-        )
-        runCatching { tools.cronJobs(p) }
-            .onSuccess { _state.value = _state.value.copy(jobs = it, loading = false) }
+        val scope = cron.scope()
+        cron.invalidatePendingReads()
+        val version = ++loadVersion
+        if (displayed !== scope) {
+            displayed = scope
+            _state.value = CronUiState(profile = scope.owner.profile)
+            cron.snapshots.value?.takeIf { it.scope === scope }?.let(::show)
+        }
+        val before = cron.snapshots.value
+        _state.value = _state.value.copy(loading = true, error = null)
+        runCatching { cron.refresh(scope) }
+            .onSuccess {
+                if (version == loadVersion && scope === cron.scope()) cron.snapshots.value?.let(::show)
+            }
             .onFailure {
+                if (version != loadVersion || scope !== cron.scope() || cron.snapshots.value !== before) return@onFailure
                 _state.value = _state.value.copy(
                     loading = false,
                     error = AppError(AppErrorCode.RPC_FAILED, retryable = true, technicalCause = it.message, stage = "cron_load"),
@@ -77,6 +98,8 @@ class CronViewModel @Inject constructor(
     }
 
     fun runAction(jobId: String, name: String, action: CronAction) = viewModelScope.launch {
+        val scope = cron.scope()
+        if (scope !== displayed) return@launch
         val p = _state.value.profile
         val lastRunBefore = _state.value.jobs.firstOrNull { it.id == jobId }?.lastRunAt
         val outcome = runCatching {
@@ -88,8 +111,10 @@ class CronViewModel @Inject constructor(
             }
         }
         // A timed-out or claim-racing 「立即运行」 is not failed until the job record says so.
+        if (scope !== cron.scope()) return@launch
         val startedInBackground = action == CronAction.RUN &&
             triggerStartedDespiteFailure(jobId, p, lastRunBefore, outcome.exceptionOrNull())
+        if (scope !== cron.scope()) return@launch
         val started = localizedText(
             "已触发 $name，正在后台运行",
             "Triggered $name — running in the background",
@@ -117,7 +142,7 @@ class CronViewModel @Inject constructor(
         )
         _state.value = _state.value.copy(message = if (startedInBackground) started else message)
         if (outcome.isSuccess || startedInBackground) {
-            runCatching { tools.cronJobs(p) }.onSuccess { jobs -> _state.value = _state.value.copy(jobs = jobs) }
+            runCatching { cron.refresh(scope) }
         }
     }
 
