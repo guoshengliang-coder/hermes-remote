@@ -1,0 +1,86 @@
+package com.hermes.client.ui.chat
+
+import android.view.ViewGroup
+import android.webkit.WebView
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.core.view.descendants
+import com.github.takahirom.roborazzi.captureRoboImage
+import com.hermes.client.domain.PreviewDirective
+import com.hermes.client.ui.theme.HermesTheme
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w360dp-h740dp-420dpi")
+class InlinePreviewLayoutTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun light() = checkInsets(320, false, 1f)
+    @Test fun narrowDarkLargeText() = checkInsets(280, true, 1.3f)
+
+    private fun checkInsets(width: Int, dark: Boolean, scale: Float) {
+        lateinit var root: ViewGroup
+        val viewport = mutableStateOf(Rect.Zero)
+        compose.setContent {
+            root = LocalView.current.rootView as ViewGroup
+            val scope = rememberCoroutineScope()
+            val host = remember {
+                InlinePreviewHost(scope, { "<p>Preview</p>" }, { "/" }, {}, {}, {}, {}).apply {
+                    // Robolectric does not run the page's height measurement script.
+                    rememberHeight("fixture\u0000/fixture.html", 96)
+                }
+            }
+            HermesTheme(darkTheme = dark) {
+                CompositionLocalProvider(
+                    LocalInlinePreviewHost provides host,
+                    LocalDensity provides Density(LocalDensity.current.density, scale),
+                ) {
+                    Box(Modifier.width(width.dp).drawWithContent {
+                        drawContent()
+                        // Robolectric does not paint HTML. Highlight the measured native viewport.
+                        drawRect(Color(0xff8297ab), viewport.value.topLeft, viewport.value.size)
+                    }) {
+                        InlinePreviewBlock(PreviewDirective("/fixture.html"), "fixture", false)
+                    }
+                }
+            }
+        }
+        val card = compose.onNodeWithTag("inline-preview-fixture")
+        val bounds = card.fetchSemanticsNode().boundsInWindow
+        val origin = compose.onRoot().fetchSemanticsNode().boundsInWindow.topLeft
+        compose.runOnIdle {
+            val page = root.descendants.filterIsInstance<WebView>().single()
+            val location = IntArray(2)
+            page.getLocationInWindow(location)
+            val inset = with(compose.density) { 12.dp.roundToPx() }
+            assertEquals(inset, location[0] - bounds.left.toInt())
+            assertEquals(inset, bounds.right.toInt() - location[0] - page.measuredWidth)
+            val left = location[0] - origin.x
+            val top = location[1] - origin.y
+            viewport.value = Rect(left, top, left + page.measuredWidth, top + page.measuredHeight)
+        }
+        compose.onRoot().captureRoboImage("screenshots/inline-preview-$width.png")
+    }
+}

@@ -10,6 +10,7 @@ import android.webkit.WebView
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -20,7 +21,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -41,6 +45,7 @@ class InlinePreviewDeviceTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 
     @Test fun widePreviewScrollsHorizontallyWithoutStealingPageClicksOrChatScroll() {
+        var cardBounds = androidx.compose.ui.geometry.Rect.Zero
         val expansions = AtomicInteger()
         var chatScroll = { 0 }
         activity.scenario.onActivity { activity ->
@@ -68,7 +73,9 @@ class InlinePreviewDeviceTest {
                     }
                     CompositionLocalProvider(LocalInlinePreviewHost provides host) {
                         Column(Modifier.systemBarsPadding().verticalScroll(scroll)) {
-                            InlinePreviewBlock(PreviewDirective("/fixture.html"), "fixture", false)
+                            Box(Modifier.onGloballyPositioned { cardBounds = it.boundsInWindow() }) {
+                                InlinePreviewBlock(PreviewDirective("/fixture.html"), "fixture", false)
+                            }
                             Spacer(Modifier.height(1400.dp))
                         }
                     }
@@ -99,6 +106,10 @@ class InlinePreviewDeviceTest {
         var width = 0
         var height = 0
         instrumentation.runOnMainSync {
+            webView.getLocationInWindow(leftTop)
+            val inset = (12 * webView.resources.displayMetrics.density).roundToInt()
+            assertEquals(inset, leftTop[0] - cardBounds.left.roundToInt())
+            assertEquals(inset, cardBounds.right.roundToInt() - leftTop[0] - webView.width)
             webView.getLocationOnScreen(leftTop)
             width = webView.width
             height = webView.height
