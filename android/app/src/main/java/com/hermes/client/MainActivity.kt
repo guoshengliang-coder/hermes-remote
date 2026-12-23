@@ -130,7 +130,12 @@ class MainActivity : ComponentActivity() {
             val route = accountSession?.let { account -> account.selectedDeviceId?.let { mac ->
                 com.hermes.client.data.auth.AccountRoutingContext(account.accountId, mac)
             } }
-            androidx.compose.runtime.LaunchedEffect(route) { if (route != null) profileManager.refresh() }
+            var previousRoute by remember { mutableStateOf(route) }
+            androidx.compose.runtime.LaunchedEffect(route) {
+                val shouldRefresh = route != null && (!processColdStart || route != previousRoute)
+                previousRoute = route
+                if (shouldRefresh) profileManager.refresh()
+            }
             val roleLabels = remember(route, catalog) {
                 if (catalog.route == route) catalog.profiles.associate { role ->
                     (if (role.isDefault) "default" else role.name) to
@@ -140,6 +145,12 @@ class MainActivity : ComponentActivity() {
             val storedHiddenKeys by profileIdentityStore.hiddenKeys.collectAsState(initial = null)
             val hiddenKeys = storedHiddenKeys ?: return@setContent
             val identities = if (prefix == null) emptyMap() else allIdentities.filterKeys { it.startsWith(prefix) }.mapKeys { it.key.removePrefix(prefix) }
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                if (processColdStart) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    startupViewModel.recordColdFrame("first-ui", coldProcessElapsedMs())
+                }
+            }
             val hidden = if (prefix == null) emptySet() else hiddenKeys.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }.toSet()
             // Provided here rather than per screen: assistant Markdown is rendered by the chat,
             // by the bot transcript and by the share/export paths, and an icon that appears in a
@@ -307,6 +318,17 @@ class MainActivity : ComponentActivity() {
                                             foregroundRecovery = foregroundRecovery,
                                         )
                                     }
+                                    var reportedReady by remember { mutableStateOf(false) }
+                                    androidx.compose.runtime.LaunchedEffect(navVisibility.isIdle, startupState) {
+                                        if (processColdStart && !reportedReady && navVisibility.isIdle && navVisibility.currentState &&
+                                            startupState is StartupUiState.Hidden && hasConfig
+                                        ) {
+                                            androidx.compose.runtime.withFrameNanos { }
+                                            startupViewModel.recordColdFrame("first-usable", coldProcessElapsedMs())
+                                            reportedReady = true
+                                            reportFullyDrawn()
+                                        }
+                                    }
                                     StartupScreen(
                                         state = startupState,
                                         onRetry = startupViewModel::retry,
@@ -320,6 +342,9 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private fun coldProcessElapsedMs() =
+        android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()
 
     override fun onStart() {
         super.onStart()

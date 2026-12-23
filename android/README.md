@@ -1265,6 +1265,11 @@ Freezing a new built-in default happens in a later release, after the user suppl
 
 ## Startup and connection recovery
 
+- HG-285 stages the full cold-start list alongside the status check, publishes it only
+  after readiness for the same login and Mac, and hands it to the first Sessions screen.
+  The gate starts its normal exit without an extra success hold. With Diagnostic logging
+  enabled, startup milestones and network timings are grouped by a process-local attempt number.
+
 - A configured process-cold launch shows the branded startup gate until the shared WebSocket has
   received `gateway.ready`, the active profile is resolved, and the first session-list snapshot is
   cached. The Sessions destination is created only afterward, so it renders the cached first screen

@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -387,14 +388,21 @@ class SessionsViewModel @Inject constructor(
     private val _health = MutableStateFlow(com.hermes.client.ui.activity.MergedHealth())
     val health: StateFlow<com.hermes.client.ui.activity.MergedHealth> = _health.asStateFlow()
 
-    private fun refreshCronAlerts() = viewModelScope.launch {
+    private var cronAlertRefresh: Job? = null
+
+    private fun refreshCronAlerts(deferForStartup: Boolean = false) {
+        cronAlertRefresh?.cancel()
+        val owner = startupListOwner()
         val profile = profileManager.active.value
-        val jobs = runCatching { tools.cronJobs(profile) }.getOrNull() ?: return@launch
-        // A channel read that fails leaves the merge with no root causes — cron alerts then stand
-        // on their own, which is the pre-merge behaviour rather than a blank strip.
-        val platforms = runCatching { tools.messagingPlatforms(profile) }.getOrDefault(emptyList())
-        _health.value = com.hermes.client.ui.activity.mergeHealth(jobs, platforms, System.currentTimeMillis())
-        _state.value = _state.value.copy(configuredChannels = platforms.count { it.configured })
+        cronAlertRefresh = viewModelScope.launch {
+            if (deferForStartup) delay(350)
+            val jobs = runCatching { tools.cronJobs(profile) }.getOrNull() ?: return@launch
+            val platforms = runCatching { tools.messagingPlatforms(profile) }.getOrDefault(emptyList())
+            kotlin.coroutines.coroutineContext.ensureActive()
+            if (startupListOwner() != owner || profileManager.active.value != profile) return@launch
+            _health.value = com.hermes.client.ui.activity.mergeHealth(jobs, platforms, System.currentTimeMillis())
+            _state.value = _state.value.copy(configuredChannels = platforms.count { it.configured })
+        }
     }
 
     /** Persist the chosen view mode; the [viewMode] observer in init fetches the tree when needed. */
@@ -590,16 +598,32 @@ class SessionsViewModel @Inject constructor(
         }
     }
 
+    private var startupVisibilityOwner: Pair<String, String?>? = null
+
+    private fun startupListOwner() = roleFilterScope() to accountSessions?.session?.value?.modelSyncGeneration
+
     init {
         restoreSelectedRoute()
-        viewModelScope.launch { profileManager.refresh() }
+        val preloaded = sessions.consumeStartupList()
+        if (preloaded) {
+            val rows = sessions.cachedAllProfiles()
+            _state.value = _state.value.copy(sessions = rows, loading = false)
+            accountSessions?.routingContext()?.let { runtimeStore.reconcileSendListFeedback(it, rows) }
+            startupVisibilityOwner = startupListOwner()
+        }
+        if (!preloaded) viewModelScope.launch { profileManager.refresh() }
         // The list is scoped to the active profile (like the desktop, one tenant at a time), so it
         // reloads whenever the selected profile changes — including the first value once it loads.
         // The derived project tree is scoped the same way, so rebuild it too when it was loaded.
         viewModelScope.launch {
+            var useStartupSnapshot = preloaded
             profileManager.active.collect {
-                refresh()
-                refreshCronAlerts()
+                if (useStartupSnapshot) {
+                    useStartupSnapshot = false
+                } else {
+                    refresh()
+                    refreshCronAlerts()
+                }
                 if (_projects.value.tree.isNotEmpty()) loadProjectTree()
                 if (_archived.value.sessions.isNotEmpty()) loadArchived()
             }
@@ -652,6 +676,8 @@ class SessionsViewModel @Inject constructor(
 
     /** A return to the list waits for an in-flight send before relinquishing its WebSocket route. */
     fun onVisible() {
+        val reuseStartupList = startupVisibilityOwner == startupListOwner()
+        startupVisibilityOwner = null
         val selected = accountSessions?.routingContext()
         val transport = accountSessions?.transportRoutingContext()
         if (selected != null && transport != null && selected.accountId == transport.accountId &&
@@ -674,12 +700,12 @@ class SessionsViewModel @Inject constructor(
             }
         }
         restoreSelectedRoute()
-        refresh()
+        if (!reuseStartupList) refresh()
         // `refresh()` only re-reads the session list. The strip above it is built from the cron
         // jobs and channels, so it has to be re-read here too: handling a job on the 定时任务
         // page and coming back used to leave the strip announcing the count from app start
         // (HG-149). CronScreen already reloads on every resume for the same reason.
-        refreshCronAlerts()
+        refreshCronAlerts(deferForStartup = reuseStartupList)
     }
 
     private fun displayedSessions(scope: String): List<Session> =

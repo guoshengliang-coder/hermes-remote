@@ -325,7 +325,13 @@ fun HermesNav(
     }
     // Drill into a screen from a tab hub (Agent Activity / You).
     val push: (String) -> Unit = { dest -> nav.navigate(dest) { launchSingleTop = true } }
-    val openChat: (ChatLaunch) -> Unit = { target -> openCanonicalChat(chatRoute(target)) }
+    val pendingChatTiming = remember { java.util.concurrent.atomic.AtomicReference<Pair<String, Long>?>() }
+    val openChat: (ChatLaunch) -> Unit = { target ->
+        if (com.hermes.client.data.diagnostics.DebugLog.isEnabled()) {
+            pendingChatTiming.set(target.sessionId to System.nanoTime())
+        }
+        openCanonicalChat(chatRoute(target))
+    }
     val workspaceIdentity by shellVm.workspaceIdentity.collectAsStateWithLifecycle()
     val defaultDevice by shellVm.defaultDevice.collectAsStateWithLifecycle()
     val activeProfile by shellVm.active.collectAsStateWithLifecycle()
@@ -526,6 +532,17 @@ fun HermesNav(
                     fadeOut(tween(120)) + slideOutHorizontally(tween(170)) { it / 12 }
                 },
             ) { entry ->
+                LaunchedEffect(entry.id) {
+                    val opening = pendingChatTiming.get()
+                    if (opening != null && opening.first == entry.arguments?.getString("id") &&
+                        pendingChatTiming.compareAndSet(opening, null)
+                    ) {
+                        androidx.compose.runtime.withFrameNanos { }
+                        com.hermes.client.data.diagnostics.DebugLog.log("startup-timing") {
+                            "stage=chat-open-frame elapsedMs=${(System.nanoTime() - opening.second) / 1_000_000}"
+                        }
+                    }
+                }
                 val vm: ChatViewModel = hiltViewModel()
                 val uiKey = vm.workspaceUiKey(
                     entry.arguments?.getString("id").orEmpty(), entry.arguments?.getString("profile"), entry.arguments?.getString("device"),

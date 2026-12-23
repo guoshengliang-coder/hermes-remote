@@ -35,7 +35,7 @@ class ShellViewModel @Inject constructor(
         healthMonitor.contract
 
     init {
-        viewModelScope.launch { profileManager.refresh() }
+        viewModelScope.launch { profileManager.refreshIfMissing() }
         viewModelScope.launch {
             accountSessions.session.collect { account ->
                 syncWorkspaceIdentity(account)
