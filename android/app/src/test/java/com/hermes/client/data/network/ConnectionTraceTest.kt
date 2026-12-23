@@ -9,6 +9,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectionTraceTest {
+    @Test fun startupListHeaderTimingIncludesServerWait() {
+        mockwebserver3.MockWebServer().use { server ->
+            server.start()
+            server.enqueue(mockwebserver3.MockResponse.Builder()
+                .headersDelay(150, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .body("{}").build())
+            lateinit var trace: ConnectionTrace
+            val client = OkHttpClient.Builder().eventListenerFactory { call ->
+                (ConnectionTrace.create(call) as ConnectionTrace).also { trace = it }
+            }.build()
+            val request = Request.Builder().url(server.url("/api/profiles/sessions?ignored=secret"))
+                .tag(com.hermes.client.data.diagnostics.StartupTiming::class.java,
+                    com.hermes.client.data.diagnostics.StartupTiming())
+                .build()
+            client.newCall(request).execute().use { it.body.string() }
+
+            val summary = trace.summary("complete")
+            val headersMs = Regex("responseHeadersMs=(\\d+)").find(summary)?.groupValues?.get(1)?.toLong()
+            assertTrue(summary, headersMs != null && headersMs >= 120)
+            assertFalse(summary.contains("secret"))
+        }
+    }
+
     @Test fun recordsOnlyFixedOperationAndTransportEvidence() {
         val client = OkHttpClient()
         fun call(path: String) = client.newCall(Request.Builder()

@@ -251,15 +251,20 @@ class SessionRepositoryTest {
             conversationDevices = affinity,
         )
         coEvery { rest.profileSessions(any(), false, "mac-1", any(), any(), 1) } returns ProfileSessionsDto(
-            sessions = listOf(dto("session-1", "tui", 2)),
+            sessions = listOf(dto("session-1", "tui", 2), dto("session-2", "desktop", 3)),
         )
         coEvery { rest.profileSessions(any(), false, "mac-2", any(), any(), 1) } returns ProfileSessionsDto(
             sessions = listOf(dto("session-1", "tui", 2)),
         )
 
-        val first = accountRepo.listAllProfiles().single()
-        assertEquals("mac-1", first.deviceId)
-        verify { affinity.bind("account-1", "personal", "session-1", "mac-1") }
+        val first = accountRepo.listAllProfiles()
+        assertEquals(listOf("mac-1", "mac-1"), first.map { it.deviceId })
+        verify(exactly = 1) {
+            affinity.bindAll("account-1", "mac-1", listOf(
+                ConversationDeviceStore.SessionRef("personal", "session-1"),
+                ConversationDeviceStore.SessionRef("personal", "session-2"),
+            ))
+        }
 
         route = AccountRoutingContext("account-1", "mac-2")
         assertTrue(accountRepo.cachedAllProfiles().isEmpty())
@@ -367,7 +372,7 @@ class SessionRepositoryTest {
             assertFalse(repo.hasLoadedAllProfiles())
             assertTrue(repo.cachedAllProfiles().isEmpty())
             assertNull(repo.cachedSession("old0"))
-            verify(exactly = 0) { affinity.bind(any(), any(), any(), any()) }
+            verify(exactly = 0) { affinity.bindAll(any(), any(), any()) }
             coVerify(exactly = 1) { api.profileSessions(any(), any(), any(), any(), any(), any()) }
         }
     }

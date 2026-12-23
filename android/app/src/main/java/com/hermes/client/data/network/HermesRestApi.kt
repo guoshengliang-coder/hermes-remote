@@ -222,7 +222,9 @@ class HermesRestApi(
         owner: SendTransportOwner? = null,
         validation: SessionValidation? = null,
     ): String = withContext(Dispatchers.IO) {
-        val request = builder(path, deviceIdOverride, owner).get().build()
+        val timing = kotlin.coroutines.coroutineContext[com.hermes.client.data.diagnostics.StartupTiming]
+        val request = builder(path, deviceIdOverride, owner).get()
+            .tag(com.hermes.client.data.diagnostics.StartupTiming::class.java, timing).build()
         val scope = request.tag(SessionPages.Owner::class.java)
         val read = if (validation != null && scope != null) sessionPages.begin(scope, path, validation) else null
         val tag = read?.previous?.tag

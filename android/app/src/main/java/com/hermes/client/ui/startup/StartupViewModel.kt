@@ -8,6 +8,7 @@ import com.hermes.client.data.auth.AccountTransportMode
 import com.hermes.client.data.auth.isLoopbackGatewayBaseUrl
 import com.hermes.client.data.auth.normalizeGatewayBaseUrl
 import com.hermes.client.data.diagnostics.DebugLog
+import com.hermes.client.data.diagnostics.StartupTiming
 import com.hermes.client.data.network.ConnectionState
 import com.hermes.client.data.network.ConnectionDiagnosis
 import com.hermes.client.data.network.ConnectionDiagnostics
@@ -24,8 +25,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -123,6 +124,11 @@ class StartupViewModel @Inject constructor(
     val repairCompletion: StateFlow<Long> = _repairCompletion.asStateFlow()
 
     private var attemptJob: Job? = null
+    private var coldTiming: StartupTiming? = null
+
+    internal fun recordColdFrame(stage: String, processElapsedMs: Long) {
+        coldTiming?.mark(stage, "frame processElapsedMs=$processElapsedMs")
+    }
     private var repairReason: StartupReason? = null
     private var activeDestination: StartupDestination = StartupDestination.Sessions
     @Volatile private var appForeground = false
@@ -365,7 +371,11 @@ class StartupViewModel @Inject constructor(
                 _state.value = StartupUiState.Loading(reason, StartupPhase.CONFIGURATION)
             }
 
-            coroutineScope {
+            val attemptTiming = StartupTiming()
+            if (reason == StartupReason.COLD_START) coldTiming = attemptTiming
+            kotlinx.coroutines.withContext(attemptTiming) {
+                val timing = attemptTiming
+                timing.mark("attempt", reason.name)
                 val minimumDisplay = if (
                     reason == StartupReason.COLD_START || reason == StartupReason.INITIAL_SETUP
                 ) {
@@ -376,7 +386,7 @@ class StartupViewModel @Inject constructor(
                 if (!accountMode) {
                     minimumDisplay?.cancel()
                     _state.value = StartupUiState.Hidden
-                    return@coroutineScope
+                    return@withContext
                 }
 
                 _state.value = StartupUiState.Loading(reason, StartupPhase.NETWORK)
@@ -396,178 +406,206 @@ class StartupViewModel @Inject constructor(
                         else -> Unit
                     }
                 }
-                val resumeOnly = recheck?.statusConfirmed == true
-                var probe = if (resumeOnly) GatewayProbeResult.Reachable else statusProbe()
-                for (retryNumber in 1..(if (recheck == null) MAX_AUTO_RETRIES else 0)) {
-                    if (!probe.isTransientConnectionFailure() || "CertificateRejected" in causes) break
-                    _state.value = StartupUiState.Loading(
-                        reason, StartupPhase.AUTHENTICATION, retryAttempt = retryNumber,
-                    )
-                    delay(RETRY_DELAY_MS * retryNumber)
-                    probe = statusProbe()
-                }
-                if (recheck != null && (gate.owner != owner() || !hasAccountConnection())) {
-                    minimumDisplay?.cancel()
-                    if (!requireAccountRepair(reason)) fail(reason, StartupFailure.CONNECTION_FAILED)
-                    return@coroutineScope
-                }
-                when (probe) {
-                    GatewayProbeResult.Reachable -> gate.statusConfirmed = true
-                    is GatewayProbeResult.Unauthorized -> {
-                        minimumDisplay?.cancel()
-                        requireConfigurationRepair(
-                            reason,
-                            if (accountMode) StartupFailure.ACCOUNT_AUTHENTICATION_FAILED
-                            else StartupFailure.AUTHENTICATION_FAILED,
-                        )
-                        return@coroutineScope
-                    }
-                    is GatewayProbeResult.AccountDeviceUnavailable -> {
-                        minimumDisplay?.cancel()
-                        requireConfigurationRepair(reason, StartupFailure.ACCOUNT_DEVICE_UNAVAILABLE)
-                        return@coroutineScope
-                    }
-                    is GatewayProbeResult.InvalidEndpoint -> {
-                        minimumDisplay?.cancel()
-                        // An account-mode request is already pinned to the signed-in account's
-                        // Gateway URL. A 404 or another unexpected response therefore cannot be
-                        // repaired by editing the retained legacy Relay/App-Token configuration.
-                        // Keep both local stores intact and send the user to Account & Devices.
-                        requireConfigurationRepair(
-                            reason,
-                            if (accountMode) {
-                                StartupFailure.ACCOUNT_SERVICE_UNAVAILABLE
-                            } else {
-                                StartupFailure.INVALID_URL
-                            },
-                        )
-                        return@coroutineScope
-                    }
-                    is GatewayProbeResult.ServerFailure -> {
-                        minimumDisplay?.cancel()
-                        val genericFailure = probe.errorCode !in setOf(
-                            "device_offline", "HR-CONN-005", "HR-AUTH-007", "HR-ACCOUNT-001", "HR-ACCOUNT-002",
-                        )
-                        val diagnosed = if (genericFailure && recheck == null) diagnoseConnection(
-                            reason, causes,
-                        ) else null
-                        fail(
-                            reason,
-                            diagnosed ?: when (probe.errorCode) {
-                                "device_offline", "HR-CONN-005" -> StartupFailure.CONNECTOR_OFFLINE
-                                "HR-AUTH-007" -> StartupFailure.ACCOUNT_RATE_LIMITED
-                                "HR-ACCOUNT-001" -> StartupFailure.ACCOUNT_UNAVAILABLE
-                                "HR-ACCOUNT-002" -> StartupFailure.ACCOUNT_SERVICE_UNAVAILABLE
-                                else -> StartupFailure.CONNECTION_FAILED
-                            },
-                        )
-                        return@coroutineScope
-                    }
-                    is GatewayProbeResult.Unreachable -> {
-                        minimumDisplay?.cancel()
-                        val disconnected = chat.connectionState.value !is ConnectionState.Connected
-                        gate.blocked = causes.any { it == "CertificateRejected" }
-                        gate.eligible = gate.owner != null && !gate.blocked && causes.isNotEmpty() &&
-                            causes.all { it in TRANSPORT_FAILURES }
-                        val diagnosed = when {
-                            recheck == null -> diagnoseConnection(reason, causes)
-                            probe.cause == "SSLHandshakeException" &&
-                                gate.priorFailure == StartupFailure.SECURE_CONNECTION_FAILED -> gate.priorFailure
-                            else -> StartupFailure.CONNECTION_FAILED
+                val preload: kotlinx.coroutines.Deferred<Result<() -> Unit>>? = if (
+                    reason == StartupReason.COLD_START && gate.owner != null && recheck == null
+                ) {
+                    async {
+                        try {
+                            Result.success(sessions.prepareStartupList())
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            Result.failure(error)
                         }
-                        gate.priorFailure = diagnosed
-                        if (gate !== recovery) return@coroutineScope
-                        val restored = disconnected && chat.connectionState.value is ConnectionState.Connected
-                        if (gate.eligible && !gate.consumed && appForeground && gate.owner == owner() &&
-                            hasAccountConnection() && (restored || gate.networkReady)
-                        ) {
-                            this@StartupViewModel.recheck(reason, gate)
-                            return@coroutineScope
-                        }
-                        fail(
-                            reason,
-                            if (connectivitySaysOffline && diagnosed in setOf(
-                                    StartupFailure.CONNECTION_FAILED,
-                                    StartupFailure.ADDRESS_NOT_FOUND,
-                                    StartupFailure.CONNECTION_TIMEOUT,
-                                )) StartupFailure.DEVICE_OFFLINE
-                            else diagnosed,
-                        )
-                        return@coroutineScope
                     }
-                }
-                val current = chat.connectionState.value
-                val trigger = if (reason == StartupReason.COLD_START) com.hermes.client.data.network.ConnectionRecoveryTrigger.COLD_START
-                    else com.hermes.client.data.network.ConnectionRecoveryTrigger.FOREGROUND
-                when {
-                    resumeOnly -> Unit
-                    forceReconnect -> chat.reconnect(trigger)
-                    current is ConnectionState.Disconnected -> chat.connect(trigger)
-                    current is ConnectionState.Reconnecting || current is ConnectionState.Error -> chat.reconnect(trigger)
-                    else -> Unit
-                }
-                _state.value = StartupUiState.Loading(reason, StartupPhase.CONNECTION)
-
-                val connected = withTimeoutOrNull(CONNECTION_TIMEOUT_MS) {
-                    chat.connectionState
-                        .onEach { connection ->
-                            _state.value = StartupUiState.Loading(
+                } else null
+                try {
+                    val resumeOnly = recheck?.statusConfirmed == true
+                    var probe = if (resumeOnly) GatewayProbeResult.Reachable else statusProbe()
+                    for (retryNumber in 1..(if (recheck == null) MAX_AUTO_RETRIES else 0)) {
+                        if (!probe.isTransientConnectionFailure() || "CertificateRejected" in causes) break
+                        _state.value = StartupUiState.Loading(
+                            reason, StartupPhase.AUTHENTICATION, retryAttempt = retryNumber,
+                        )
+                        delay(RETRY_DELAY_MS * retryNumber)
+                        probe = statusProbe()
+                    }
+                    if (gate.owner != null && (gate.owner != owner() || !hasAccountConnection()) &&
+                        (recheck != null || probe == GatewayProbeResult.Reachable)
+                    ) {
+                        minimumDisplay?.cancel()
+                        if (!requireAccountRepair(reason)) fail(reason, StartupFailure.CONNECTION_FAILED)
+                        return@withContext
+                    }
+                    timing.mark("status", probe.javaClass.simpleName)
+                    when (probe) {
+                        GatewayProbeResult.Reachable -> gate.statusConfirmed = true
+                        is GatewayProbeResult.Unauthorized -> {
+                            minimumDisplay?.cancel()
+                            requireConfigurationRepair(
                                 reason,
-                                when (connection) {
-                                    is ConnectionState.Connected -> StartupPhase.INITIAL_DATA
-                                    else -> StartupPhase.CONNECTION
+                                if (accountMode) StartupFailure.ACCOUNT_AUTHENTICATION_FAILED
+                                else StartupFailure.AUTHENTICATION_FAILED,
+                            )
+                            return@withContext
+                        }
+                        is GatewayProbeResult.AccountDeviceUnavailable -> {
+                            minimumDisplay?.cancel()
+                            requireConfigurationRepair(reason, StartupFailure.ACCOUNT_DEVICE_UNAVAILABLE)
+                            return@withContext
+                        }
+                        is GatewayProbeResult.InvalidEndpoint -> {
+                            minimumDisplay?.cancel()
+                            // An account-mode request is already pinned to the signed-in account's
+                            // Gateway URL. A 404 or another unexpected response therefore cannot be
+                            // repaired by editing the retained legacy Relay/App-Token configuration.
+                            // Keep both local stores intact and send the user to Account & Devices.
+                            requireConfigurationRepair(
+                                reason,
+                                if (accountMode) {
+                                    StartupFailure.ACCOUNT_SERVICE_UNAVAILABLE
+                                } else {
+                                    StartupFailure.INVALID_URL
                                 },
                             )
+                            return@withContext
                         }
-                        .first { it is ConnectionState.Connected }
-                } != null
-
-                if (recheck != null && gate.owner != owner()) {
-                    minimumDisplay?.cancel()
-                    if (!requireAccountRepair(reason)) fail(reason, StartupFailure.CONNECTION_FAILED)
-                    return@coroutineScope
-                }
-                if (connected) {
-                    _state.value = StartupUiState.Loading(reason, StartupPhase.INITIAL_DATA)
-                    val initialized = try {
-                        withTimeoutOrNull(INITIAL_DATA_TIMEOUT_MS) {
-                            profiles.refresh()
-                            if (reason == StartupReason.COLD_START || reason == StartupReason.INITIAL_SETUP) {
-                                sessions.listAllProfiles()
-                                true
-                            } else {
-                                recoverActiveDestination()
+                        is GatewayProbeResult.ServerFailure -> {
+                            minimumDisplay?.cancel()
+                            val genericFailure = probe.errorCode !in setOf(
+                                "device_offline", "HR-CONN-005", "HR-AUTH-007", "HR-ACCOUNT-001", "HR-ACCOUNT-002",
+                            )
+                            val diagnosed = if (genericFailure && recheck == null) diagnoseConnection(
+                                reason, causes,
+                            ) else null
+                            fail(
+                                reason,
+                                diagnosed ?: when (probe.errorCode) {
+                                    "device_offline", "HR-CONN-005" -> StartupFailure.CONNECTOR_OFFLINE
+                                    "HR-AUTH-007" -> StartupFailure.ACCOUNT_RATE_LIMITED
+                                    "HR-ACCOUNT-001" -> StartupFailure.ACCOUNT_UNAVAILABLE
+                                    "HR-ACCOUNT-002" -> StartupFailure.ACCOUNT_SERVICE_UNAVAILABLE
+                                    else -> StartupFailure.CONNECTION_FAILED
+                                },
+                            )
+                            return@withContext
+                        }
+                        is GatewayProbeResult.Unreachable -> {
+                            minimumDisplay?.cancel()
+                            val disconnected = chat.connectionState.value !is ConnectionState.Connected
+                            gate.blocked = causes.any { it == "CertificateRejected" }
+                            gate.eligible = gate.owner != null && !gate.blocked && causes.isNotEmpty() &&
+                                causes.all { it in TRANSPORT_FAILURES }
+                            val diagnosed = when {
+                                recheck == null -> diagnoseConnection(reason, causes)
+                                probe.cause == "SSLHandshakeException" &&
+                                    gate.priorFailure == StartupFailure.SECURE_CONNECTION_FAILED -> gate.priorFailure
+                                else -> StartupFailure.CONNECTION_FAILED
                             }
-                        } == true
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        false
+                            gate.priorFailure = diagnosed
+                            if (gate !== recovery) return@withContext
+                            val restored = disconnected && chat.connectionState.value is ConnectionState.Connected
+                            if (gate.eligible && !gate.consumed && appForeground && gate.owner == owner() &&
+                                hasAccountConnection() && (restored || gate.networkReady)
+                            ) {
+                                this@StartupViewModel.recheck(reason, gate)
+                                return@withContext
+                            }
+                            fail(
+                                reason,
+                                if (connectivitySaysOffline && diagnosed in setOf(
+                                        StartupFailure.CONNECTION_FAILED,
+                                        StartupFailure.ADDRESS_NOT_FOUND,
+                                        StartupFailure.CONNECTION_TIMEOUT,
+                                    )) StartupFailure.DEVICE_OFFLINE
+                                else diagnosed,
+                            )
+                            return@withContext
+                        }
                     }
-                    if (!initialized) {
+                    val current = chat.connectionState.value
+                    val trigger = if (reason == StartupReason.COLD_START) com.hermes.client.data.network.ConnectionRecoveryTrigger.COLD_START
+                        else com.hermes.client.data.network.ConnectionRecoveryTrigger.FOREGROUND
+                    when {
+                        resumeOnly -> Unit
+                        forceReconnect -> chat.reconnect(trigger)
+                        current is ConnectionState.Disconnected -> chat.connect(trigger)
+                        current is ConnectionState.Reconnecting || current is ConnectionState.Error -> chat.reconnect(trigger)
+                        else -> Unit
+                    }
+                    _state.value = StartupUiState.Loading(reason, StartupPhase.CONNECTION)
+
+                    val connected = withTimeoutOrNull(CONNECTION_TIMEOUT_MS) {
+                        chat.connectionState
+                            .onEach { connection ->
+                                _state.value = StartupUiState.Loading(
+                                    reason,
+                                    when (connection) {
+                                        is ConnectionState.Connected -> StartupPhase.INITIAL_DATA
+                                        else -> StartupPhase.CONNECTION
+                                    },
+                                )
+                            }
+                            .first { it is ConnectionState.Connected }
+                    } != null
+
+                    if (gate.owner != null && gate.owner != owner()) {
                         minimumDisplay?.cancel()
-                        fail(reason, StartupFailure.INITIAL_DATA_FAILED)
-                        return@coroutineScope
-                    }
-                    _state.value = StartupUiState.Loading(reason, StartupPhase.READY)
-                    // Only the cold start earns the completion flourish. Holding a hot start's
-                    // overlay half a second past the moment it is ready is the "it flashed the
-                    // splash screen for no reason" complaint, on a screen that was already usable.
-                    val completionAnimation = minimumDisplay?.let { async { delay(SUCCESS_COMPLETION_MS) } }
-                    minimumDisplay?.await()
-                    completionAnimation?.await()
-                    if (recheck != null && gate.owner != owner()) {
                         if (!requireAccountRepair(reason)) fail(reason, StartupFailure.CONNECTION_FAILED)
-                        return@coroutineScope
+                        return@withContext
                     }
-                    _state.value = StartupUiState.Hidden
-                    if (repairReason != null) {
-                        repairReason = null
-                        _repairCompletion.value += 1
+                    timing.mark("socket", if (connected) "ready" else "timeout")
+                    if (connected) {
+                        _state.value = StartupUiState.Loading(reason, StartupPhase.INITIAL_DATA)
+                        val initialized = try {
+                            withTimeoutOrNull(INITIAL_DATA_TIMEOUT_MS) {
+                                profiles.refresh()
+                                if (reason == StartupReason.COLD_START || reason == StartupReason.INITIAL_SETUP) {
+                                    val prepared = preload?.await()?.getOrElse {
+                                        timing.mark("list", "retry-after-readiness")
+                                        null
+                                    }
+                                    if (gate.owner != null && gate.owner != owner()) false
+                                    else {
+                                        if (prepared != null) prepared() else sessions.listAllProfiles()
+                                        true
+                                    }
+                                } else {
+                                    recoverActiveDestination()
+                                }
+                            } == true
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            ensureActive()
+                            if (gate.owner == null || gate.owner == owner() || gate !== recovery) throw cancelled
+                            minimumDisplay?.cancel()
+                            if (!requireAccountRepair(reason)) fail(reason, StartupFailure.CONNECTION_FAILED)
+                            return@withContext
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (!initialized) {
+                            minimumDisplay?.cancel()
+                            fail(reason, StartupFailure.INITIAL_DATA_FAILED)
+                            return@withContext
+                        }
+                        _state.value = StartupUiState.Loading(reason, StartupPhase.READY)
+                        minimumDisplay?.await()
+                        if (gate.owner != null && gate.owner != owner()) {
+                            if (!requireAccountRepair(reason)) fail(reason, StartupFailure.CONNECTION_FAILED)
+                            return@withContext
+                        }
+                        timing.mark("gate", "reveal")
+                        _state.value = StartupUiState.Hidden
+                        if (repairReason != null) {
+                            repairReason = null
+                            _repairCompletion.value += 1
+                        }
+                    } else {
+                        minimumDisplay?.cancel()
+                        fail(reason, StartupFailure.CONNECTION_FAILED)
                     }
-                } else {
-                    minimumDisplay?.cancel()
-                    fail(reason, StartupFailure.CONNECTION_FAILED)
+                } finally {
+                    preload?.cancel()
                 }
             }
         }
@@ -727,6 +765,5 @@ class StartupViewModel @Inject constructor(
         )
         const val CONNECTION_TIMEOUT_MS = 15_000L
         const val INITIAL_DATA_TIMEOUT_MS = 15_000L
-        const val SUCCESS_COMPLETION_MS = 520L
     }
 }

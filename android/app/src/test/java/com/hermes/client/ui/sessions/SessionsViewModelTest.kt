@@ -18,6 +18,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
@@ -111,6 +112,25 @@ class SessionsViewModelTest {
     // showed every other tenant's projects.
     // HG-41. null is the first-frame gate, exactly as pinnedTokens is: the list must not render
     // before the markers are known, or rows visibly change under the user.
+    @Test fun startupSnapshotSkipsOnlyFirstVisibleListRefresh() = runTest {
+        every { sessionRepo.consumeStartupList() } returns true
+        every { sessionRepo.cachedAllProfiles() } returns listOf(session("cached", "Cached"))
+        val vm = buildVm()
+        runCurrent()
+
+        vm.onVisible()
+        runCurrent()
+        assertEquals(listOf("cached"), vm.state.value.sessions.map { it.id })
+        coVerify(exactly = 0) { sessionRepo.listAllProfiles() }
+        coVerify(exactly = 0) { toolsRepo.cronJobs(any()) }
+        advanceUntilIdle()
+        coVerify(exactly = 1) { toolsRepo.cronJobs(any()) }
+
+        vm.onVisible()
+        runCurrent()
+        coVerify(exactly = 1) { sessionRepo.listAllProfiles() }
+    }
+
     @Test fun draftTokens_start_unknown_and_then_resolve() = runTest {
         val vm = buildVm()
         assertNull(vm.draftTokens.value)
@@ -704,10 +724,12 @@ class SessionsViewModelTest {
     @Test fun foregroundRecoveryDiscardsAnOldMacResult() = runTest {
         val macA = mockk<com.hermes.client.data.auth.AccountSession> {
             every { accountId } returns "account"
+            every { modelSyncGeneration } returns "login"
             every { selectedDeviceId } returns "mac-a"
         }
         val macB = mockk<com.hermes.client.data.auth.AccountSession> {
             every { accountId } returns "account"
+            every { modelSyncGeneration } returns "login"
             every { selectedDeviceId } returns "mac-b"
         }
         val account = MutableStateFlow<com.hermes.client.data.auth.AccountSession?>(macA)

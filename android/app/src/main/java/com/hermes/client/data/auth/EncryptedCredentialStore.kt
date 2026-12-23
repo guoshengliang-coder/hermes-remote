@@ -341,16 +341,49 @@ class EncryptedCredentialStore(private val context: Context) :
             .commit()
     }
 
-    override fun bind(accountId: String, profile: String?, sessionId: String, deviceId: String) {
-        if (accountId.isBlank() || sessionId.isBlank() || deviceId.isBlank()) return
-        prefs.edit().putString(conversationDeviceKey(accountId, profile, sessionId), deviceId).apply()
+    private val conversationBatchEpoch by lazy {
+        context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
     }
 
-    override fun resolve(accountId: String, profile: String?, sessionId: String): String? =
-        prefs.getString(conversationDeviceKey(accountId, profile, sessionId), null)
+    @Synchronized
+    override fun bind(accountId: String, profile: String?, sessionId: String, deviceId: String) {
+        if (accountId.isBlank() || sessionId.isBlank() || deviceId.isBlank()) return
+        val key = conversationDeviceKey(accountId, profile, sessionId)
+        if (prefs.readConversationBinding(key) == deviceId) return
+        prefs.edit().remove(CONVERSATION_BATCH).putString(key, deviceId).apply()
+    }
 
+    @Synchronized
+    override fun bindAll(accountId: String, deviceId: String, sessions: List<ConversationDeviceStore.SessionRef>) {
+        if (accountId.isBlank() || deviceId.isBlank()) return
+        val keys = sessions.asSequence()
+            .filter { it.id.isNotBlank() }
+            .map { conversationDeviceKey(accountId, it.profile, it.id) }
+            .distinct()
+        updateConversationDevicePreferences(prefs, keys, deviceId, batchEpoch = conversationBatchEpoch)
+    }
+
+    @Synchronized
+    override fun resolve(accountId: String, profile: String?, sessionId: String): String? {
+        val key = conversationDeviceKey(accountId, profile, sessionId)
+        val stored = runCatching { prefs.getString(key, null) }
+        stored.getOrNull()?.let { return it }
+        val failure = stored.exceptionOrNull()
+        if (failure != null && failure !is SecurityException && failure !is ClassCastException) throw failure
+        // A completed batch from this installation can repair an individual binding.
+        val prefix = "$conversationBatchEpoch\n"
+        val stamp = prefs.readConversationBinding(CONVERSATION_BATCH)
+        if (stamp == null || !stamp.startsWith(prefix)) return stored.getOrThrow()
+        val batch = stamp.removePrefix(prefix).lineSequence().iterator()
+        val device = batch.next()
+        if (device.isBlank() || batch.asSequence().none { it == key }) return stored.getOrThrow()
+        prefs.edit().putString(key, device).apply()
+        return device
+    }
+
+    @Synchronized
     override fun remove(accountId: String, profile: String?, sessionId: String) {
-        prefs.edit().remove(conversationDeviceKey(accountId, profile, sessionId)).apply()
+        prefs.edit().remove(CONVERSATION_BATCH).remove(conversationDeviceKey(accountId, profile, sessionId)).apply()
     }
 
     private fun conversationDeviceKey(accountId: String, profile: String?, sessionId: String): String {
@@ -385,4 +418,38 @@ class EncryptedCredentialStore(private val context: Context) :
         const val ACCOUNT_DELETION_GRANT = "account_deletion_grant"
         const val ACCOUNT_DELETION_MUTATION_KEY = "account_deletion_mutation_key"
     }
+}
+
+
+private const val CONVERSATION_BATCH = "last_complete_conversation_device_batch"
+private const val MAX_BATCH_LENGTH = 64 * 1024
+
+private fun SharedPreferences.readConversationBinding(key: String): String? = try {
+    getString(key, null)
+} catch (_: SecurityException) {
+    null
+} catch (_: ClassCastException) {
+    null
+}
+
+/** A matching batch belongs to the same atomic preference edit as its individual bindings. */
+internal fun updateConversationDevicePreferences(
+    prefs: SharedPreferences, keys: Sequence<String>, deviceId: String, batchEpoch: Long? = null,
+) {
+    val ordered = keys.toSortedSet()
+    if (ordered.isEmpty()) return
+    val previous = if (batchEpoch != null) prefs.readConversationBinding(CONVERSATION_BATCH) else null
+    val stamp = if (batchEpoch != null && '\n' !in deviceId &&
+        batchEpoch.toString().length + deviceId.length + 2L + ordered.sumOf { it.length.toLong() + 1 } <= MAX_BATCH_LENGTH
+    ) "$batchEpoch\n$deviceId\n" + ordered.joinToString("\n") else null
+    if (stamp != null && stamp == previous) return
+
+    val changed = ordered.filter { prefs.readConversationBinding(it) != deviceId }
+    if (changed.isEmpty() && stamp == previous) return
+    val editor = prefs.edit()
+    changed.forEach { editor.putString(it, deviceId) }
+    if (batchEpoch != null) {
+        if (stamp == null) editor.remove(CONVERSATION_BATCH) else editor.putString(CONVERSATION_BATCH, stamp)
+    }
+    editor.apply()
 }

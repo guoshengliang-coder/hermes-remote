@@ -35,6 +35,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -64,6 +65,7 @@ class StartupViewModelTest {
         every { connectivity.isOnline() } returns true
         every { chat.connectionState } returns connection
         coEvery { sessions.listAllProfiles() } returns emptyList()
+        coEvery { sessions.prepareStartupList() } coAnswers { sessions.listAllProfiles(); {} }
         coEvery { rest.gatewayStatus() } returns readyStatus
         coEvery { foregroundRecovery.recoverActive() } returns null
         every { diagnostics.configuredBaseUrl() } returns config.baseUrl
@@ -315,9 +317,65 @@ class StartupViewModelTest {
         runCurrent()
         assertEquals(StartupPhase.READY, (vm.state.value as StartupUiState.Loading).phase)
 
-        advanceTimeBy(maxOf(StartupViewModel.MINIMUM_COLD_START_MS, StartupViewModel.SUCCESS_COMPLETION_MS))
+        advanceTimeBy(StartupViewModel.MINIMUM_COLD_START_MS)
         runCurrent()
         assertEquals(StartupUiState.Hidden, vm.state.value)
+    }
+
+    @Test fun coldStartStagesListWhileStatusIsPendingAndPublishesOnlyWhenReady() = runTest {
+        val status = CompletableDeferred<com.hermes.client.data.network.GatewayStatusDto>()
+        coEvery { rest.gatewayStatus() } coAnswers { status.await() }
+        var published = false
+        coEvery { sessions.prepareStartupList() } returns { published = true }
+        val vm = vm()
+
+        vm.onActivityCreated(processColdStart = true)
+        advanceTimeBy(StartupViewModel.MINIMUM_COLD_START_MS + 1)
+        coVerify(exactly = 1) { sessions.prepareStartupList() }
+        assertFalse(published)
+
+        connection.value = ConnectionState.Connected
+        runCurrent()
+        assertFalse(published)
+        status.complete(readyStatus)
+        runCurrent()
+
+        assertTrue(published)
+        assertEquals(StartupUiState.Hidden, vm.state.value)
+    }
+
+    @Test fun failedSpeculativeListRetriesAfterReadiness() = runTest {
+        coEvery { sessions.prepareStartupList() } throws java.io.IOException("early failure")
+        val vm = vm()
+        vm.onActivityCreated(processColdStart = true)
+        runCurrent()
+        coVerify(exactly = 0) { sessions.listAllProfiles() }
+
+        connection.value = ConnectionState.Connected
+        advanceTimeBy(StartupViewModel.MINIMUM_COLD_START_MS + 1)
+        runCurrent()
+
+        coVerify(exactly = 1) { sessions.listAllProfiles() }
+        assertEquals(StartupUiState.Hidden, vm.state.value)
+    }
+
+    @Test fun routeChangeWhileAwaitingStagedListSettlesTheStartupGate() = runTest {
+        val account = MutableStateFlow<AccountSession?>(accountSession())
+        every { activeAccount.session } returns account
+        val staged = CompletableDeferred<() -> Unit>()
+        coEvery { sessions.prepareStartupList() } coAnswers { staged.await() }
+        val vm = vm()
+
+        vm.onActivityCreated(processColdStart = true)
+        runCurrent()
+        connection.value = ConnectionState.Connected
+        runCurrent()
+        assertEquals(StartupPhase.INITIAL_DATA, (vm.state.value as StartupUiState.Loading).phase)
+
+        account.value = accountSession().copy(selectedDeviceId = "another-mac")
+        staged.cancel()
+        runCurrent()
+        assertEquals(StartupFailure.CONNECTION_FAILED, (vm.state.value as StartupUiState.Failed).failure)
     }
 
     @Test fun coldStartInitialSessionFailureStaysOnStartupWithRetryableCode() = runTest {
@@ -361,7 +419,8 @@ class StartupViewModelTest {
 
     @Test fun retryAfterInitialSessionFailureRepeatsColdPreloadWithoutReconnectingHealthySocket() = runTest {
         connection.value = ConnectionState.Connected
-        coEvery { sessions.listAllProfiles() } throws RuntimeException("first failure") andThen emptyList()
+        coEvery { sessions.prepareStartupList() } throws RuntimeException("early failure") andThen (fun() {})
+        coEvery { sessions.listAllProfiles() } throws RuntimeException("first failure")
         val vm = vm()
 
         vm.onActivityCreated(processColdStart = true)
@@ -372,7 +431,8 @@ class StartupViewModelTest {
         runCurrent()
 
         assertEquals(StartupPhase.READY, (vm.state.value as StartupUiState.Loading).phase)
-        coVerify(exactly = 2) { sessions.listAllProfiles() }
+        coVerify(exactly = 2) { sessions.prepareStartupList() }
+        coVerify(exactly = 1) { sessions.listAllProfiles() }
         verify(exactly = 0) { chat.reconnect(any()) }
     }
 
@@ -488,8 +548,6 @@ class StartupViewModelTest {
         runCurrent()
         destinationRecovery.complete(true)
         runCurrent()
-        advanceTimeBy(StartupViewModel.SUCCESS_COMPLETION_MS)
-        runCurrent()
         assertEquals(StartupUiState.Hidden, vm.state.value)
     }
 
@@ -510,7 +568,7 @@ class StartupViewModelTest {
         coVerify(exactly = 1) { sessions.listAllProfiles() }
         assertEquals(StartupPhase.READY, (vm.state.value as StartupUiState.Loading).phase)
 
-        advanceTimeBy(maxOf(StartupViewModel.MINIMUM_COLD_START_MS, StartupViewModel.SUCCESS_COMPLETION_MS))
+        advanceTimeBy(StartupViewModel.MINIMUM_COLD_START_MS)
         runCurrent()
         assertEquals(StartupUiState.Hidden, vm.state.value)
         assertEquals(1L, vm.repairCompletion.value)
@@ -722,7 +780,8 @@ class StartupViewModelTest {
         advanceTimeBy(2_000)
         assertEquals(StartupUiState.Hidden, vm.state.value)
         assertEquals(4, calls)
-        coVerify(exactly = 1) { sessions.listAllProfiles() }
+        coVerify(exactly = 1) { sessions.prepareStartupList() }
+        coVerify(exactly = 2) { sessions.listAllProfiles() }
         vm.onBackground()
     }
 
@@ -743,7 +802,8 @@ class StartupViewModelTest {
         advanceTimeBy(10_000)
         assertEquals(StartupUiState.Hidden, vm.state.value)
         assertEquals(4, calls)
-        coVerify(exactly = 1) { sessions.listAllProfiles() }
+        coVerify(exactly = 1) { sessions.prepareStartupList() }
+        coVerify(exactly = 2) { sessions.listAllProfiles() }
     }
 
     @Test fun lateAutomaticRecoveryDismissesTimeoutActions() = runTest {
@@ -758,10 +818,10 @@ class StartupViewModelTest {
         connection.value = ConnectionState.Connected
         runCurrent()
         assertEquals(StartupPhase.READY, (vm.state.value as StartupUiState.Loading).phase)
-        advanceTimeBy(maxOf(StartupViewModel.MINIMUM_COLD_START_MS, StartupViewModel.SUCCESS_COMPLETION_MS))
+        advanceTimeBy(StartupViewModel.MINIMUM_COLD_START_MS)
         runCurrent()
         assertEquals(StartupUiState.Hidden, vm.state.value)
-        coVerify(exactly = 1) { sessions.listAllProfiles() }
+        coVerify(exactly = 2) { sessions.prepareStartupList() }
     }
 
     @Test fun rejectedTokenRoutesToConfigurationRepair() = runTest {
@@ -799,7 +859,7 @@ class StartupViewModelTest {
         assertEquals(StartupPhase.READY, (vm.state.value as StartupUiState.Loading).phase)
         assertEquals(0L, vm.repairCompletion.value)
 
-        advanceTimeBy(maxOf(StartupViewModel.MINIMUM_COLD_START_MS, StartupViewModel.SUCCESS_COMPLETION_MS))
+        advanceTimeBy(StartupViewModel.MINIMUM_COLD_START_MS)
         runCurrent()
         assertEquals(StartupUiState.Hidden, vm.state.value)
         assertEquals(1L, vm.repairCompletion.value)

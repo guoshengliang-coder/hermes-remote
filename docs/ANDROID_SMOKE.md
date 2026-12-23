@@ -1323,3 +1323,143 @@ Keep the following trials separate. A successful app restart does not establish 
 | Device read fails, then returns an empty list or a known Mac | Retry stays available. No empty Mac instructions on failure. Preserve an existing list. Verify automatic discovery on successful empty response. |
 
 Check both languages and themes. These are physical acceptance cases, not proof of carrier behavior.
+
+
+### HG-285 cold-start latency
+
+Repeat process-cold launches on the same Android device and account/Mac with Wi-Fi and
+cellular separately. Compare first UI, transition to the usable list, status, socket,
+profile and list durations with the previous build. Inspect startup-timing and net records
+by attempt. Check that the initial list is not fetched again immediately, all pages and
+local pins are present, and explicit refresh still fetches. Repeat with a network change,
+invalid login and offline Mac. Switch account or Mac with a fetch pending and confirm
+no stale list becomes visible. Confirm the connection diagnostics contain timings and
+fixed categories without credentials, endpoint details or session titles.
+
+Android's response-header timing ends after headers have been read. Gateway
+`http.tunnel` records its own request ID, forwarding duration and time to the
+first Connector response. The Android attempt number currently groups phone
+logs only. Exact phone-to-tunnel matching and server-side processing splits
+require separate cross-component instrumentation.
+
+
+**2026-12-23 physical-device result.** Tested the USB-connected HONOR CLK-AN00
+(Android 14/API 34) from LGS-MACMINI (M4). Both test installs passed the repository
+package gate and used 0.1.215 (216) with the same signing certificate. The baseline
+was built from main at `787b34df` and the candidate from the HG-285 worktree.
+The account and selected Mac were held constant. ADB confirmed three process-cold
+starts per build on each verified default transport. All 12 reached the list.
+
+| Transport | Baseline gate samples (ms) | Candidate gate samples (ms) | Median reduction |
+| --- | --- | --- | --- |
+| Wi-Fi | 15423, 16423, 15388 | 13049, 14886, 14687 | 736 ms (4.8%) |
+| Cellular | 14890, 15396, 15757 | 14080, 15010, 15823 | 386 ms (2.5%) |
+
+Gate time runs from startup configuration to the logged gate reveal, before the
+screen transition. Android's `am start -W` first display time was 3.57–3.61 s
+on the baseline and 3.58–3.68 s on the candidate. Only the candidate reports its
+first usable UI marker, at 17.98–20.69 s after process creation, so no comparable
+first-usable improvement can be inferred. The READY hold fell from 530–544 ms
+to 3–6 ms (candidate reveal to Hidden where READY was conflated). No additional
+list response completed in the candidate's first five seconds after gate reveal.
+This is a small sequential A/B and response completion alone cannot exclude
+a later refresh.
+
+With 398–399 rows on a single page, the candidate spent 8.51–9.06 s between
+the page marker and ready list. `bindToRoute` calls the encrypted device-affinity
+store once per row in that interval. This is the next path to profile, including
+how much is spent preparing values and writing the preferences. A focused
+follow-up can batch writes and skip unchanged bindings while preserving
+account/device isolation. Exact Gateway/Connector correlation and on-device
+multi-page pins, account switching and offline Mac fault-injection remain
+unverified. No production components were changed.
+
+**Batch-binding follow-up.** On the same phone, account and selected Mac, three
+more process-cold runs per transport all reached the list. The Android affinity
+store keeps the same keys and values, skips unchanged bindings, and applies
+changed bindings together. The package gate passed with 3,157 unit tests.
+
+| Transport | Batch gate samples (ms) | Median versus main | First-usable median, first HG-285 → batch |
+| --- | --- | --- | --- |
+| Wi-Fi | 8537, 8864, 8850 | 15423 → 8850 ms (42.6% lower) | 19495 → 13985 ms |
+| Cellular | 9094, 9060, 10048 | 15396 → 9094 ms (40.9% lower) | 19846 → 14283 ms |
+
+All batch samples contained 399 rows. Pagination-to-prepared-list time dropped
+from 8511–9060 ms to 2695–2816 ms. The new binding span was 2663–2780 ms and
+no extra list response completed within five seconds of gate reveal. ADB first
+display was 3748–3820 ms, so the reduction shows up after the first app frame.
+The batch run primarily measures an existing account with previously written
+bindings. Unit tests cover new, unchanged, changed and unreadable values; a true
+new account with hundreds of rows and the other pending device edge cases above
+were not exercised. The phone retained its login and Wi-Fi was restored.
+
+**First-click follow-up.** The preloaded list skips the initial profile-driven
+cron/channel alert check. The first visible callback schedules one check after
+350 ms; subsequent resume and event refreshes still work. The response is
+applied only if login, Mac and role still match. Startup affinity persistence
+remains in the gate because older links without a device still use durable
+lookup. No chat transcript or identifier is recorded in the new timing.
+
+On the same HONOR with the packaged follow-up, two cold runs per transport
+reached the list and opened an existing conversation after UI Automator reported
+the window idle. Values below are milliseconds.
+
+| Transport | Cold list UI marker | Accepted tap → chat frame |
+| --- | --- | --- |
+| Wi-Fi | 12934, 13826 | 1917, 1906 |
+| Cellular | 13199, 13603 | 1832, 1839 |
+
+Taps issued directly on the list marker did not reliably navigate, so the
+window-idle protocol verifies actual accepted taps without establishing the
+earliest interactive instant. Chat-frame timing does not include a guarantee
+that history is visible. The previous build lacked this click marker. The
+small sequential sample does not isolate how much of the startup difference
+came from auxiliary refresh scheduling. System window and transition scales
+were 1× and no custom animator duration scale was set.
+
+**Exact binding-batch reuse.** The existing encrypted affinity preferences
+record one bounded exact batch, scoped by its qualified keys, device and Android
+installation update time. Its marker and updated rows are applied together.
+Single-row changes invalidate it. A reinstall or rollback cannot use the old
+marker, and an unreadable individual row requires a current marker containing
+that exact key before repair, otherwise the original lookup failure propagates.
+This is affinity metadata only. The session list still comes from the network.
+
+Same HONOR, account, Mac and window-idle tap protocol. The first post-install
+launch took 2771 ms to seed 399 bindings and reached the list marker at 15060 ms;
+that seeding sample is excluded from the repeat-launch comparison.
+
+| Transport | Previous list marker (ms) | New list marker (ms) | New binding (ms) | Accepted tap to chat frame (ms) |
+| --- | --- | --- | --- | --- |
+| Wi-Fi | 12934, 13826 | 11101, 11191 | 137, 151 | 2012, 1951 |
+| Cellular | 13199, 13603 | 11568, 11390 | 174, 185 | 1973, 1875 |
+
+All four repeated cold starts entered the list and opened an existing
+conversation. This demonstrates a repeat-launch improvement for the same
+batch. It does not establish a speedup for a newly changed batch, system first
+display, chat navigation, or chat history. The test was sequential and small.
+Full package gate passed. Old-version marker invalidation and the fast-match
+skip have focused JVM coverage; old-link and multi-Mac physical edge cases
+remain unverified.
+
+**Role-read follow-up and local tuning stop point.** The role catalog and active
+role now read concurrently. Publication is guarded by current route, login and
+explicit role-switch revision. Shell initialization reuses a complete startup
+read for the same owner; a partial failure cannot reuse an older completion.
+
+Two cold loops per transport on the same HONOR, account and Mac before and
+after the change. Each run reached the list. Counts are completed profile
+catalog and active-profile responses through the list-ready marker.
+
+| Transport | Requests per run before → after | Role phase before → after (ms) | List-ready before → after (ms) |
+| --- | --- | --- | --- |
+| Wi-Fi | 4 → 2 | 375, 210 → 144, 267 | 12050, 10958 → 11708, 11459 |
+| Cellular | 4 → 2 | 348, 281 → 183, 192 | 11290, 11430 → 11079, 12209 |
+
+Retain the reduction in request count. The small sequential sample does not
+show a repeatable end-to-end startup improvement from role changes alone.
+3,162 Android unit tests and the package/signature gate passed. The device kept
+the new build and returned to Wi-Fi. Cache-first rendering, request correlation
+across server components, and history-readable timing were not implemented in
+this iteration. A cache-first variant needs explicit safe snapshot behavior
+for access revocation and data freshness, and a realistic validation fixture.

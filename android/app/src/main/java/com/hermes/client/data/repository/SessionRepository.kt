@@ -245,6 +245,44 @@ class SessionRepository(
         }
     }
 
+    private data class StartupList(val route: String, val login: String?)
+    private val startupList = java.util.concurrent.atomic.AtomicReference<StartupList?>()
+
+    /** Stage the complete list without exposing it before startup has verified the route. */
+    internal suspend fun prepareStartupList(): () -> Unit {
+        val context = accountSessions?.routingContext()
+        val route = routeKey(context)
+        val login = accountSessions?.session?.value?.modelSyncGeneration
+        val batch = SessionValidation {}
+        val timing = kotlin.coroutines.coroutineContext[com.hermes.client.data.diagnostics.StartupTiming]
+        val rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default + batch) {
+            val pages = loadSessionPages(context, INTERNAL_SESSION_SOURCES)
+            requireRoute(route)
+            if (accountSessions?.session?.value?.modelSyncGeneration != login)
+                throw kotlinx.coroutines.CancellationException("Startup list login changed")
+            timing?.mark("list-binding", "start rows=${pages.size}")
+            val bound = bindToRoute(pages, context)
+            timing?.mark("list-binding", "complete rows=${bound.size}")
+            bound.filter { !it.archived && it.messageCount > 0 }
+        }
+        timing?.mark("list", "rows=${rows.size}")
+        return {
+            requireRoute(route)
+            if (accountSessions?.session?.value?.modelSyncGeneration != login)
+                throw kotlinx.coroutines.CancellationException("Startup list login changed")
+            batch.commit()
+            listSnapshot = ListSnapshot(route, rows, true)
+            _loadedSessionTokens.value = rows.sessionTokens()
+            startupList.set(StartupList(route, login))
+        }
+    }
+
+    internal fun consumeStartupList(): Boolean {
+        val prepared = startupList.getAndSet(null)
+        return prepared != null && hasLoadedAllProfiles() &&
+            prepared == StartupList(routeKey(accountSessions?.routingContext()), accountSessions?.session?.value?.modelSyncGeneration)
+    }
+
     /**
      * Every non-archived, non-empty, non-internal session across profiles, WITHOUT the messaging
      * filter. [listAllProfiles] drops messaging sources on purpose — they would flood the Chats
@@ -356,7 +394,8 @@ class SessionRepository(
                 throw kotlinx.coroutines.CancellationException("Session list route changed")
             }
         }
-        repeat(200) {
+        val timing = kotlin.coroutines.coroutineContext[com.hermes.client.data.diagnostics.StartupTiming]
+        repeat(200) { pageIndex ->
             requireSameRoute()
             val page = rest.profileSessions(
                 limit = 500, archivedOnly = archivedOnly, deviceId = context?.deviceId,
@@ -369,6 +408,7 @@ class SessionRepository(
             val width = page.limit ?: 500
             if (width !in 1..500) throw java.io.IOException("Invalid session list page width")
             val mapped = page.sessions.map { it.toDomain() }
+            timing?.mark("list-page", "page=${pageIndex + 1} rows=${mapped.size}")
             val keys = mapped.map { it.profile to it.id }
             if (keys.isNotEmpty() && keys == previousPage) {
                 throw java.io.IOException("Session list cursor did not advance")
@@ -636,10 +676,12 @@ class SessionRepository(
 
     private fun bindToRoute(items: List<Session>, context: AccountRoutingContext?): List<Session> {
         if (context == null) return items
-        return items.map { session ->
-            conversationDevices?.bind(context.accountId, session.profile, session.id, context.deviceId)
-            session.copy(deviceId = context.deviceId)
+        if (items.isNotEmpty()) {
+            conversationDevices?.bindAll(context.accountId, context.deviceId, items.map { session ->
+                ConversationDeviceStore.SessionRef(session.profile, session.id)
+            })
         }
+        return items.map { it.copy(deviceId = context.deviceId) }
     }
 
     private fun routeKey(context: AccountRoutingContext?): String =
