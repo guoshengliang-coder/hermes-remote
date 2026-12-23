@@ -6,6 +6,8 @@ import com.hermes.client.data.repository.ProfileManager
 import com.hermes.client.data.repository.SessionRepository
 import com.hermes.client.data.progress.SessionRuntimeStore
 import com.hermes.client.domain.Session
+import com.hermes.client.ui.cron.CronSnapshots
+import com.hermes.client.ui.cron.CronViewModel
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -89,9 +91,12 @@ class SessionsViewModelTest {
         ),
     )
 
-    private fun buildVm(accountSessions: com.hermes.client.data.auth.AccountSessionManager? = null) = SessionsViewModel(
+    private fun buildVm(
+        accountSessions: com.hermes.client.data.auth.AccountSessionManager? = null,
+        cron: CronSnapshots = CronSnapshots(toolsRepo, profileManager, accountSessions),
+    ) = SessionsViewModel(
         sessionRepo, chatRepo, profileManager, pinStore, viewModeStore, runtimeStore, toolsRepo, projectPrefs,
-        projectsRepo, projectCatalog, drafts, unsent, accountSessions,
+        projectsRepo, projectCatalog, drafts, unsent, accountSessions, cron = cron,
     )
 
     private fun repoSession(id: String, repo: String?, profile: String = "personal") = Session(
@@ -259,6 +264,127 @@ class SessionsViewModelTest {
     // cron page already said one. Resume is exactly when it has to be right.
     private fun failingJob(id: String) =
         com.hermes.client.data.network.CronJobDto(id = id, name = id, lastStatus = "error")
+
+    @Test fun task_screen_replaces_ten_with_one_then_zero_despite_late_reads() = runTest {
+        val shared = CronSnapshots(toolsRepo, profileManager)
+        val ten = List(10) { failingJob("job$it") }
+        coEvery { toolsRepo.cronJobs(any()) } returns ten
+        val home = buildVm(cron = shared)
+        advanceUntilIdle()
+        assertEquals(10, home.health.value.standaloneCronJobs)
+        val late = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { toolsRepo.cronJobs(any()) } coAnswers { late.await(); ten }
+        home.onVisible()
+        runCurrent()
+        coEvery { toolsRepo.cronJobs(any()) } returns listOf(failingJob("one"))
+        val tasks = CronViewModel(toolsRepo, profileManager, shared)
+        advanceUntilIdle()
+        assertEquals("one", home.health.value.soleStandaloneJob?.jobId)
+        late.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("one", tasks.state.value.jobs.single().id)
+        assertEquals(1, home.health.value.total)
+        coEvery { toolsRepo.cronJobs(any()) } returns emptyList()
+        tasks.load()
+        advanceUntilIdle()
+        assertTrue(tasks.state.value.jobs.isEmpty())
+        assertEquals(0, home.health.value.total)
+    }
+
+    @Test fun cached_jobs_are_not_shared_across_mac_or_login_changes() = runTest {
+        val accounts = mockk<com.hermes.client.data.auth.AccountSessionManager>()
+        fun owner(mac: String, login: String) = mockk<com.hermes.client.data.auth.AccountSession> {
+            every { accountId } returns "same-account"
+            every { selectedDeviceId } returns mac
+            every { modelSyncGeneration } returns login
+        }
+        val session = MutableStateFlow<com.hermes.client.data.auth.AccountSession?>(owner("a", "first"))
+        every { accounts.session } returns session
+        val shared = CronSnapshots(toolsRepo, profileManager, accounts)
+        coEvery { toolsRepo.cronJobs(any()) } returns listOf(failingJob("original"))
+        val tasks = CronViewModel(toolsRepo, profileManager, shared)
+        advanceUntilIdle()
+        assertEquals("original", tasks.state.value.jobs.single().id)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { toolsRepo.cronJobs(any()) } coAnswers { gate.await(); listOf(failingJob("late")) }
+        session.value = owner("b", "first")
+        runCurrent()
+        assertTrue(tasks.state.value.jobs.isEmpty())
+        coEvery { toolsRepo.cronJobs(any()) } throws java.io.IOException()
+        session.value = owner("b", "second")
+        runCurrent()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertNull(shared.snapshots.value)
+        assertTrue(tasks.state.value.jobs.isEmpty())
+        assertTrue(tasks.state.value.error != null)
+    }
+
+    @Test fun failed_resume_keeps_last_success_and_error_when_background_read_finishes() = runTest {
+        val shared = CronSnapshots(toolsRepo, profileManager)
+        coEvery { toolsRepo.cronJobs(any()) } returns listOf(failingJob("stable"))
+        val home = buildVm(cron = shared)
+        val tasks = CronViewModel(toolsRepo, profileManager, shared)
+        advanceUntilIdle()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { toolsRepo.cronJobs(any()) } coAnswers { gate.await(); emptyList() }
+        tasks.load()
+        runCurrent()
+        coEvery { toolsRepo.cronJobs(any()) } throws java.io.IOException()
+        tasks.load()
+        runCurrent()
+        assertTrue(tasks.state.value.error != null)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(tasks.state.value.error != null)
+        assertEquals("stable", tasks.state.value.jobs.single().id)
+        assertEquals("stable", home.health.value.soleStandaloneJob?.jobId)
+    }
+
+    @Test fun identical_jobs_are_reassessed_only_on_a_new_sample() = runTest {
+        val shared = CronSnapshots(toolsRepo, profileManager)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { toolsRepo.messagingPlatforms(any()) } coAnswers { gate.await(); emptyList() }
+        coEvery { toolsRepo.cronJobs(any()) } returns emptyList()
+        val home = buildVm(cron = shared)
+        runCurrent()
+        val now = java.time.Instant.now().minusSeconds(81 * 60)
+        val jobs = listOf(failingJob("one").copy(lastStatus = "delivery_failed")) +
+            List(9) { failingJob("job$it").copy(lastStatus = "ok", nextRunAt = now.plusSeconds(60).toString()) }
+        coEvery { toolsRepo.cronJobs(any()) } returns jobs
+        val scope = shared.scope()
+        shared.refresh(scope) { now.toEpochMilli() }
+        runCurrent()
+        assertEquals(1, home.health.value.total)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, home.health.value.total)
+        shared.refresh(scope) { now.plusSeconds(81 * 60).toEpochMilli() }
+        runCurrent()
+        assertEquals(10, home.health.value.total)
+        activeProfileFlow.value = "work"
+        assertTrue(scope !== shared.scope())
+        assertNull(shared.snapshots.value)
+        activeProfileFlow.value = "personal"
+        shared.refresh(scope)
+        assertNull(shared.snapshots.value)
+    }
+
+    @Test fun slow_channels_do_not_hold_back_a_fresh_task_count() = runTest {
+        coEvery { toolsRepo.cronJobs(any()) } returns List(10) { failingJob("job$it") }
+        val vm = buildVm()
+        advanceUntilIdle()
+        assertEquals(10, vm.health.value.standaloneCronJobs)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { toolsRepo.messagingPlatforms(any()) } coAnswers { gate.await(); emptyList() }
+        coEvery { toolsRepo.cronJobs(any()) } returns listOf(failingJob("one"))
+        vm.onVisible()
+        advanceUntilIdle()
+        assertEquals(1, vm.health.value.standaloneCronJobs)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("one", vm.health.value.soleStandaloneJob?.jobId)
+    }
 
     @Test fun resuming_the_list_re_reads_the_alert_strip() = runTest {
         coEvery { toolsRepo.cronJobs(any()) } returns listOf(failingJob("a"), failingJob("b"))

@@ -109,7 +109,7 @@ fun CronScreen(
             Toast.makeText(context, refreshError.localizedMessage(language), Toast.LENGTH_SHORT).show()
         }
     }
-    val nowMs = remember(state.jobs) { System.currentTimeMillis() }
+    val nowMs = state.sampledAt
     CronScreenContent(
         state = state,
         nowMs = nowMs,

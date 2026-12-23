@@ -21,6 +21,7 @@ import com.hermes.client.data.error.AppError
 import com.hermes.client.data.error.AppErrorCode
 import com.hermes.client.data.auth.AccountSessionManager
 import dagger.hilt.android.lifecycle.HiltViewModel
+import com.hermes.client.ui.cron.CronSnapshots
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -98,6 +99,7 @@ class SessionsViewModel @Inject constructor(
     private val unsentStore: com.hermes.client.data.repository.UnsentSnapshot,
     private val accountSessions: AccountSessionManager? = null,
     private val pendingShares: com.hermes.client.share.PendingShareStore = com.hermes.client.share.PendingShareStore(),
+    private val cron: CronSnapshots = CronSnapshots(tools, profileManager, accountSessions),
 ) : ViewModel() {
     private val _state = MutableStateFlow(
         SessionsUiState(
@@ -390,17 +392,34 @@ class SessionsViewModel @Inject constructor(
 
     private var cronAlertRefresh: Job? = null
 
+    private var channelScope: CronSnapshots.Scope? = null
+    private var channels = emptyList<com.hermes.client.data.network.MessagingPlatformDto>()
+
+    private fun updateHealth() {
+        val scope = cron.scope()
+        val sample = cron.snapshots.value
+        _health.value = if (sample == null || sample.scope !== scope) {
+            com.hermes.client.ui.activity.MergedHealth()
+        } else {
+            com.hermes.client.ui.activity.mergeHealth(
+                sample.jobs, if (channelScope === scope) channels else emptyList(), sample.sampledAt,
+            )
+        }
+    }
+
     private fun refreshCronAlerts(deferForStartup: Boolean = false) {
         cronAlertRefresh?.cancel()
-        val owner = startupListOwner()
-        val profile = profileManager.active.value
+        val scope = cron.scope()
         cronAlertRefresh = viewModelScope.launch {
             if (deferForStartup) delay(350)
-            val jobs = runCatching { tools.cronJobs(profile) }.getOrNull() ?: return@launch
-            val platforms = runCatching { tools.messagingPlatforms(profile) }.getOrDefault(emptyList())
+            runCatching { cron.refresh(scope) }.getOrElse { return@launch }
+            if (scope !== cron.scope()) return@launch
+            val platforms = runCatching { tools.messagingPlatforms(scope.owner.profile) }.getOrNull() ?: return@launch
             kotlin.coroutines.coroutineContext.ensureActive()
-            if (startupListOwner() != owner || profileManager.active.value != profile) return@launch
-            _health.value = com.hermes.client.ui.activity.mergeHealth(jobs, platforms, System.currentTimeMillis())
+            if (scope !== cron.scope()) return@launch
+            channelScope = scope
+            channels = platforms
+            updateHealth()
             _state.value = _state.value.copy(configuredChannels = platforms.count { it.configured })
         }
     }
@@ -605,6 +624,19 @@ class SessionsViewModel @Inject constructor(
     init {
         restoreSelectedRoute()
         val preloaded = sessions.consumeStartupList()
+        viewModelScope.launch { cron.snapshots.collect { updateHealth() } }
+        val startupScope = cron.scope()
+        viewModelScope.launch {
+            var skipStartup = preloaded
+            cron.scopes.collect { current ->
+                if (!skipStartup || current !== startupScope) {
+                    if (channelScope !== current) channels = emptyList()
+                    updateHealth()
+                    refreshCronAlerts()
+                }
+                skipStartup = false
+            }
+        }
         if (preloaded) {
             val rows = sessions.cachedAllProfiles()
             _state.value = _state.value.copy(sessions = rows, loading = false)
@@ -622,7 +654,6 @@ class SessionsViewModel @Inject constructor(
                     useStartupSnapshot = false
                 } else {
                     refresh()
-                    refreshCronAlerts()
                 }
                 if (_projects.value.tree.isNotEmpty()) loadProjectTree()
                 if (_archived.value.sessions.isNotEmpty()) loadArchived()
@@ -676,6 +707,7 @@ class SessionsViewModel @Inject constructor(
 
     /** A return to the list waits for an in-flight send before relinquishing its WebSocket route. */
     fun onVisible() {
+        cron.invalidatePendingReads()
         val reuseStartupList = startupVisibilityOwner == startupListOwner()
         startupVisibilityOwner = null
         val selected = accountSessions?.routingContext()
