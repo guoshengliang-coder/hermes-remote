@@ -5,7 +5,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
+import com.hermes.client.data.progress.SendListFeedback
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -31,6 +34,8 @@ internal fun GroupedSessionsList(
     selectedDevice: String? = null,
     selectedProfile: String? = null,
     listState: LazyListState = rememberLazyListState(),
+    returnedSend: SendListFeedback? = null,
+    onRevealHandled: () -> Unit = {},
     nowMs: Long = System.currentTimeMillis(),
     onOpen: (Session) -> Unit,
     onMoveToProject: (Session) -> Unit,
@@ -54,6 +59,30 @@ internal fun GroupedSessionsList(
         SessionListSection("week", localized(language, "前 7 天", "Previous 7 days"), SectionTone.RECENT, groups.week),
         SessionListSection("earlier", localized(language, "更早", "Earlier"), SectionTone.OLDER, groups.earlier),
     )
+    // Derive the index from exactly the same headers and expanded rows as LazyColumn.
+    // A restored cache may still contain the target at its old position.
+    if (returnedSend != null) {
+        val target = sections.locateSend(returnedSend, collapsed)
+        LaunchedEffect(returnedSend.id, target) {
+            if (target == null) return@LaunchedEffect
+            if (listState.isScrollInProgress) {
+                onRevealHandled()
+                return@LaunchedEffect
+            }
+            if (target.section in collapsed) {
+                collapsed = collapsed - target.section
+                return@LaunchedEffect
+            }
+            withFrameNanos { } // allow the new item provider to replace the previous layout
+            val layout = listState.layoutInfo
+            val visible = layout.visibleItemsInfo.any {
+                it.key == target.key && it.index == target.index && it.offset >= layout.viewportStartOffset &&
+                    it.offset + it.size <= layout.viewportEndOffset
+            }
+            if (!visible && !listState.isScrollInProgress) listState.scrollToItem(target.index)
+            onRevealHandled()
+        }
+    }
     LazyColumn(state = listState) {
         sections.filter { it.sessions.isNotEmpty() }.forEach { section ->
             item(key = "h-${section.id}") {
@@ -92,6 +121,24 @@ internal fun GroupedSessionsList(
             }
         }
     }
+}
+
+private data class SendPosition(val section: String, val index: Int, val key: String)
+
+private fun List<SessionListSection>.locateSend(send: SendListFeedback, collapsed: List<String>): SendPosition? {
+    var index = 0
+    for (section in this) {
+        if (section.sessions.isEmpty()) continue
+        index++ // section header
+        val row = section.sessions.indexOfFirst(send::matches)
+        if (row >= 0) {
+            val session = section.sessions[row]
+            if ((session.lastActive ?: Long.MIN_VALUE) < send.startedAt) return null
+            return SendPosition(section.id, if (section.id in collapsed) -1 else index + row, sessionListItemKey(session))
+        }
+        if (section.id !in collapsed) index += section.sessions.size
+    }
+    return null
 }
 
 private data class SessionListSection(

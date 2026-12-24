@@ -38,4 +38,22 @@ class SendListFeedbackTest {
         assertTrue(accepted.caughtUp(existing.copy(messageCount = 6)))
     }
 
+    @Test fun failedPreparationBeforeBackFallsBackToLastAcceptedTurn() {
+        val first = pending.copy(accepted = true)
+        val feedback = mapOf(first.id to first)
+        val ids = visitSendIdsAfterDispatch("second", listOf(first.id), feedback)
+        assertEquals(first, latestVisitSend(ids, feedback))
+        assertNull(latestVisitSend(emptyList(), feedback))
+    }
+
+    @Test fun immediateBackWaitsForLatestPreparationAndCanStillFallBack() {
+        val first = pending.copy(accepted = true)
+        val second = pending.copy(id = "second", startedAt = started + 1)
+        val feedback = mapOf(first.id to first, second.id to second)
+        val ids = visitSendIdsAfterDispatch(second.id, listOf(first.id), feedback)
+        assertEquals(second, latestVisitSend(ids, feedback))
+        assertEquals(first, latestVisitSend(ids, feedback - second.id))
+        assertEquals(second.id, latestVisitSend(ids, feedback + (second.id to second.copy(prepared = true)))?.id)
+        assertNull(latestVisitSend(ids, emptyMap()))
+    }
 }

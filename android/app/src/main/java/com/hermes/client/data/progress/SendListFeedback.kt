@@ -14,6 +14,8 @@ internal data class SendListFeedback(
     val baselineCount: Int? = null,
     val synchronized: Boolean = false,
     val rowKey: String = id,
+    // The local journal has admitted the send. A rejected preparation must not move the list.
+    val prepared: Boolean = false,
 ) {
     fun matches(row: Session): Boolean =
         row.id == owner.sessionId && row.deviceId == owner.deviceId &&
@@ -23,6 +25,19 @@ internal data class SendListFeedback(
         accepted && matches(row) && (synchronized || newRow ||
             (row.lastActive ?: 0L) >= startedAt || baselineCount?.let { row.messageCount > it } == true)
 }
+
+// Newest first. A preparation failure removes its entry, even after navigation. Keep the
+// previous accepted turn as a fallback without retaining any preview text on the back stack.
+internal fun visitSendIdsAfterDispatch(
+    messageId: String,
+    previous: List<String>,
+    feedback: Map<String, SendListFeedback>,
+): List<String> = listOfNotNull(messageId, previous.firstOrNull { feedback[it]?.accepted == true })
+
+internal fun latestVisitSend(
+    ids: List<String>,
+    feedback: Map<String, SendListFeedback>,
+): SendListFeedback? = ids.firstNotNullOfOrNull(feedback::get)
 
 internal fun mergeSendListFeedback(rows: List<Session>, feedback: List<SendListFeedback>): List<Session> {
     val result = rows.toMutableList()
