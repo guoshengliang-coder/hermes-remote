@@ -2433,6 +2433,11 @@ class ChatViewModel @Inject constructor(
             ?: mutateState { it.withDelivery(messageId, delivery) }
     }
 
+    // Navigation-entry local. Restored queues and background recovery aren't user sends on this visit.
+    internal var visitSendIds: List<String> = emptyList()
+        private set
+    private val visitQueueIds = mutableSetOf<String>()
+
     private var chatQueue: MutableStateFlow<QueuedChatMessages>? = null
     private var chatQueueJob: Job? = null
     private var chatQueueOwner: String? = null
@@ -2485,8 +2490,10 @@ class ChatViewModel @Inject constructor(
                                     candidate.text, candidate.attachments,
                                     onDelivered = { delivered.set(true) },
                                     queuedMessageId = candidate.id,
+                                    fromVisit = candidate.id in visitQueueIds,
                                     onPrepared = { failure ->
                                         if (failure == null) {
+                                            visitQueueIds.remove(candidate.id)
                                             queue.update { it.remove(candidate.id) }
                                         } else if (chatQueue === queue) {
                                             appendQueueNotice(failure.localizedMessage(appLanguage))
@@ -2579,6 +2586,7 @@ class ChatViewModel @Inject constructor(
             ).localizedMessage(appLanguage))
             return@withLock false
         }
+        visitQueueIds.add(message.id)
         queue.update { it.copy(messages = it.messages + message) }
         if (chatQueue === queue) {
             val moved = attachments.mapTo(mutableSetOf()) { it.contentKey }
@@ -2596,6 +2604,7 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 unsentStore.clearAcknowledged(token, id)
+                visitQueueIds.remove(id)
                 queue.update { it.remove(id) }
                 message.attachments.forEach { it.stagedFile?.delete() }
             } catch (cancelled: CancellationException) {
@@ -2700,7 +2709,7 @@ class ChatViewModel @Inject constructor(
             clearRecoveryEditor()
             mutateState { it.copy(pendingAttachments = emptyList()) }
         }
-        dispatch(text, atts, onDelivered, prepared, firstSettings = retrySettings(editor?.source?.settings))
+        dispatch(text, atts, onDelivered, prepared, firstSettings = retrySettings(editor?.source?.settings), fromVisit = true)
         return true
     }
 
@@ -2725,6 +2734,7 @@ class ChatViewModel @Inject constructor(
         onPrepared: ((com.hermes.client.data.error.AppError?) -> Unit)? = null,
         recoveryMessageId: String? = null,
         queuedMessageId: String? = null,
+        fromVisit: Boolean = false,
         firstSettings: FirstTurn? = null,
     ) {
         val messageId = queuedMessageId ?: recoveryMessageId ?: "u-${java.util.UUID.randomUUID()}"
@@ -2749,6 +2759,11 @@ class ChatViewModel @Inject constructor(
             return
         }
         if (route != null && recoveryMessageId == null) {
+            if (fromVisit) {
+                visitSendIds = com.hermes.client.data.progress.visitSendIdsAfterDispatch(
+                    messageId, visitSendIds, runtimeStore.sendListFeedback.value,
+                )
+            }
             runtimeStore.publishSendListFeedback(com.hermes.client.data.progress.SendListFeedback(
                 messageId, com.hermes.client.data.repository.PendingSendConversation(
                     route.accountId, route.deviceId, currentProfile, storedSessionId, _workspace.value?.cwd,
@@ -2838,6 +2853,7 @@ class ChatViewModel @Inject constructor(
                     }
                     val admitted = atts.mapTo(mutableSetOf()) { it.id }
                     mutateState { state -> state.copy(pendingAttachments = state.pendingAttachments.filterNot { it.id in admitted }) }
+                    if (fromVisit) runtimeStore.updateSendListFeedback(messageId) { it.copy(prepared = true) }
                     onPrepared?.invoke(null)
                     draftClearJob?.join()
                 }

@@ -2757,14 +2757,19 @@ class ChatViewModelTest {
         owner.put("chat", vm)
         vm.open("s1", requestedDeviceId = "mac")
         runCurrent()
+        assertTrue(vm.visitSendIds.isEmpty())
         assertTrue(vm.send("first"))
+        val returned = vm.visitSendIds.single()
+        assertEquals("s1", runtime.sendListFeedback.value.getValue(returned).owner.sessionId)
         runCurrent()
         coVerify(exactly = 1) { chatRepo.submit("live-1", "first") }
 
+        assertTrue(runtime.sendListFeedback.value.getValue(returned).prepared)
         owner.clear()
         acknowledged.complete(Unit)
         runCurrent()
 
+        assertTrue(runtime.sendListFeedback.value.getValue(returned).accepted)
         val original = runtime.runtimes.value.values.single { it.key.sessionId == "s1" }
         assertEquals(com.hermes.client.domain.DeliveryState.SENT, original.chat.messages.last().delivery)
         coVerify(exactly = 1) { chatRepo.submit("live-1", "first") }

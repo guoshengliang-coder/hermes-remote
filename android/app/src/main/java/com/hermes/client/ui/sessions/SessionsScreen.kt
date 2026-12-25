@@ -111,6 +111,9 @@ fun SessionsScreen(
     selectedSession: String? = null,
     selectedDevice: String? = null,
     selectedProfile: String? = null,
+    onOpenRegular: (ChatLaunch) -> Unit = onOpen,
+    returnedSendIds: List<String> = emptyList(),
+    onRevealHandled: () -> Unit = {},
 ) {
     val rawState by vm.state.collectAsStateWithLifecycle()
     val activeProfile by vm.activeProfile.collectAsStateWithLifecycle()
@@ -163,7 +166,7 @@ fun SessionsScreen(
     val recoveryScope = vm.roleFilterScope()
     var pendingCreation by remember(recoveryScope) { mutableStateOf<Session?>(null) }
     val openExisting = { session: Session ->
-        if (session.pendingLocalCreation) pendingCreation = session else onOpen(ChatLaunch.existing(session))
+        if (session.pendingLocalCreation) pendingCreation = session else onOpenRegular(ChatLaunch.existing(session))
     }
     pendingCreation?.let { local ->
         var recoveryOpen by remember(recoveryScope, local.id) { mutableStateOf(true) }
@@ -464,6 +467,26 @@ fun SessionsScreen(
                 // otherwise leaves them hidden above the viewport (see NeedsYouReveal.kt).
                 val sessionsListState = rememberLazyListState()
                 val revealScope = rememberCoroutineScope()
+                val returnedSend = returnedSendIds.takeIf { it.isNotEmpty() }?.let { ids ->
+                    val feedback by vm.sendFeedback.collectAsStateWithLifecycle()
+                    val entry = com.hermes.client.data.progress.latestVisitSend(ids, feedback)?.takeIf {
+                        vm.ownsSend(it) && (it.owner.profile ?: "default") !in hidden &&
+                            (filter == null || (it.owner.profile ?: "default") in filter.orEmpty())
+                    }
+                    androidx.compose.runtime.DisposableEffect(ids, refreshScope, filter) {
+                        onDispose { onRevealHandled() }
+                    }
+                    LaunchedEffect(ids, entry == null) {
+                        if (entry != null) kotlinx.coroutines.delay(10_000)
+                        onRevealHandled()
+                    }
+                    LaunchedEffect(ids, sessionsListState) {
+                        sessionsListState.interactionSource.interactions.collect {
+                            if (it is androidx.compose.foundation.interaction.DragInteraction.Start) onRevealHandled()
+                        }
+                    }
+                    entry?.takeIf { it.prepared || it.accepted }
+                }
                 var needsYouPill by remember { mutableStateOf(0) }
                 val needsYouIds = remember(sessionsWithPendingSends, runtimes) {
                     splitNeedsYou(sessionsWithPendingSends) { s -> vm.runtimeFor(s, runtimes)?.phase }
@@ -479,7 +502,7 @@ fun SessionsScreen(
                         needsYouRevealAction(
                             previous, needsYouIds,
                             sessionsListState.firstVisibleItemIndex,
-                            sessionsListState.isScrollInProgress,
+                            sessionsListState.isScrollInProgress || returnedSendIds.isNotEmpty(),
                         )
                     ) {
                         NeedsYouReveal.SCROLL_TO_TOP -> sessionsListState.animateScrollToItem(0)
@@ -504,6 +527,7 @@ fun SessionsScreen(
                 LaunchedEffect(pinReveals) {
                     if (pinReveals != handledPinReveals) {
                         handledPinReveals = pinReveals
+                        onRevealHandled()
                         sessionsListState.animateScrollToItem(0)
                     }
                 }
@@ -549,6 +573,8 @@ fun SessionsScreen(
                                 selectedDevice = selectedDevice,
                                 selectedProfile = selectedProfile,
                                 listState = sessionsListState,
+                                returnedSend = returnedSend,
+                                onRevealHandled = onRevealHandled,
                                 onOpen = { openExisting(it) },
                                 onMoveToProject = { moveTarget = it },
                                 onTogglePin = { vm.togglePin(it) },
@@ -571,6 +597,7 @@ fun SessionsScreen(
                                 Modifier
                                     .clickable {
                                         needsYouPill = 0
+                                        onRevealHandled()
                                         revealScope.launch { sessionsListState.animateScrollToItem(0) }
                                     }
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
