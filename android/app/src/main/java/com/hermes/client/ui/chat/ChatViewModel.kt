@@ -17,6 +17,7 @@ import com.hermes.client.data.progress.ManualHistoryResult
 import com.hermes.client.data.progress.isActive
 import com.hermes.client.data.repository.ActiveSessionStatus
 import com.hermes.client.data.repository.ChatRepository
+import com.hermes.client.data.repository.ModelChoice
 import com.hermes.client.data.repository.ModelSwitchResult
 import com.hermes.client.data.repository.ModelSwitchUnconfirmedException
 import com.hermes.client.data.repository.ChatMediaRepository
@@ -58,6 +59,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import com.hermes.client.ui.localization.LocalizedText
@@ -436,6 +438,7 @@ class ChatViewModel @Inject constructor(
      * first send resumes instead.
      */
     private var resumeDeferred: Boolean = false
+    private var restoreOwner: com.hermes.client.data.repository.ModelOwner? = null
     private val _defaultProvider = MutableStateFlow<String?>(null)
     val defaultProvider: StateFlow<String?> = _defaultProvider.asStateFlow()
 
@@ -445,8 +448,12 @@ class ChatViewModel @Inject constructor(
 
     /** True when this chat runs a session override instead of the profile default. */
     val sessionModelOverridden: StateFlow<Boolean> =
-        kotlinx.coroutines.flow.combine(_currentModel, _defaultModel, _explicitSessionOverride) { cur, def, explicit ->
-            explicit || (cur != null && def != null && cur != def)
+        kotlinx.coroutines.flow.combine(
+            _currentModel, _defaultModel, _explicitSessionOverride, _currentProvider, _defaultProvider,
+        ) { cur, def, explicit, provider, defaultProvider ->
+            val otherProvider = restoreOwner != null && !provider.isNullOrBlank() &&
+                !defaultProvider.isNullOrBlank() && provider != defaultProvider
+            explicit || (cur != null && def != null && (cur != def || otherProvider))
         }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000), false)
 
     // The composer's opening text: this conversation's saved draft (HG-41), or text handed off
@@ -786,6 +793,7 @@ class ChatViewModel @Inject constructor(
      * can mark the current row (P0: unreliable "current" highlight).
      */
     private fun backfillProvidersFromCatalog() {
+        if ((localDraft && draftDefaults != null) || restoreOwner != null) return
         val catalog = catalogStore.state.value.providers
         if (_defaultProvider.value.isNullOrBlank()) {
             _defaultProvider.value = com.hermes.client.ui.models.resolveModelProvider(
@@ -819,7 +827,7 @@ class ChatViewModel @Inject constructor(
                 .collect {
                     val id = storedSessionId.takeIf { it.isNotBlank() } ?: return@collect
                     if (localDraft) {
-                        refreshDraftModel(force = true)
+                        if (draftDefaults == null) refreshDraftModel(force = true)
                         return@collect
                     }
                     refreshSessionAccess(id, currentProfile, runtimeKey?.let { key ->
@@ -916,16 +924,39 @@ class ChatViewModel @Inject constructor(
     }
 
     private var modelHandleBinding: Pair<String, Int>? = null
+    private var draftObservation: Job? = null
     private var draftModelJob: Job? = null
+
+    // Compose renders before the open effect runs. Never paint the previous role in that frame.
+    internal fun initialModel(id: String, profile: String, device: String?, draft: Boolean, current: String?): String? {
+        if (storedSessionId == id && currentProfile == profile && (device == null || device == currentDeviceId) &&
+            (if (draft) localDraft && localDraftOwner == draftModelOwner() else !localDraft)) return current ?: _currentModel.value
+        return if (draft) draftDefaults?.peek(profile, device)?.model
+        else draftDefaults?.transition(profile, id, device, consume = false)?.model
+    }
+
+    private fun applyDraftChoice(choice: ModelChoice) {
+        _defaultModel.value = choice.model
+        _defaultProvider.value = choice.provider
+        if (!_explicitSessionOverride.value) {
+            _currentModel.value = choice.model
+            _currentProvider.value = choice.provider
+        }
+        _draftModelRead.value = DraftModelReadState(loading = false)
+    }
+
     private var draftModelRevision = 0L
     private var localDraftOwner: List<String?>? = null
     private val _draftModelRead = MutableStateFlow(DraftModelReadState())
     val draftModelRead: StateFlow<DraftModelReadState> = _draftModelRead.asStateFlow()
 
-    fun openLocalDraft(id: String, profile: String, cwd: String?) {
-        val device = accountSessions?.session?.value?.selectedDeviceId
+    internal fun newChatDevice(): String? = currentDeviceId
+
+    fun openLocalDraft(id: String, profile: String, cwd: String?, destinationDevice: String? = null) {
+        val device = destinationDevice ?: accountSessions?.session?.value?.selectedDeviceId
         val owner = draftModelOwner()
-        if (localDraft && storedSessionId == id && currentProfile == profile && localDraftOwner == owner) return
+        if (localDraft && storedSessionId == id && currentProfile == profile && currentDeviceId == device && localDraftOwner == owner) return
+        draftObservation?.cancel()
         draftModelJob?.cancel()
         draftModelRevision++
         modelScopeRevision++
@@ -934,6 +965,7 @@ class ChatViewModel @Inject constructor(
         modelHandleBinding = null
         bindChatQueue(null)
         localDraft = true
+        restoreOwner = null
         localDraftOwner = owner
         storedSessionId = id
         sessionId = id
@@ -948,13 +980,21 @@ class ChatViewModel @Inject constructor(
         draftSeeded = true
         _state.value = ChatUiState(historyLoaded = true, pendingAttachments = _state.value.pendingAttachments)
         _sessionTitle.value = localized(appLanguage, "新会话", "New chat")
-        _currentModel.value = null
-        _currentProvider.value = null
-        _defaultModel.value = null
-        _defaultProvider.value = null
+        val cached = draftDefaults?.peek(profile, device)
+        _currentModel.value = cached?.model
+        _currentProvider.value = cached?.provider
+        _defaultModel.value = cached?.model
+        _defaultProvider.value = cached?.provider
         _explicitSessionOverride.value = false
         _reasoningEffort.value = null
-        _draftModelRead.value = DraftModelReadState()
+        _draftModelRead.value = DraftModelReadState(loading = cached == null)
+        draftObservation = viewModelScope.launch {
+            draftDefaults?.observe(profile, device)?.collect { choice ->
+                if (localDraft && storedSessionId == id && currentProfile == profile && draftModelOwner() == owner) {
+                    applyDraftChoice(choice)
+                }
+            }
+        }
         _workspace.value = SessionWorkspace(cwd, null, null, cwd?.substringAfterLast('/'))
         _workspaceProjects.value = emptyList()
         draftLoadJob?.cancel()
@@ -965,7 +1005,8 @@ class ChatViewModel @Inject constructor(
             if (!localDraft || currentProfile != profile || storedSessionId != id) return@launch
             _workspaceProjects.value = projects
         }
-        ensureProviders()
+        catalogStore.refresh(force = false)
+        refreshDraftModel(force = false)
     }
 
     /** Projects and the catalogue must never delay the new-chat model read (HG-263). */
@@ -974,12 +1015,13 @@ class ChatViewModel @Inject constructor(
         val id = storedSessionId
         val profile = currentProfile ?: return
         val owner = draftModelOwner()
+        val device = currentDeviceId
         val revision = ++draftModelRevision
         draftModelJob?.cancel()
-        _draftModelRead.value = DraftModelReadState(loading = true)
+        _draftModelRead.value = DraftModelReadState(loading = _defaultModel.value == null)
         draftModelJob = viewModelScope.launch {
             val result = runCatching {
-                draftDefaults?.read(profile, force) ?: withTimeoutOrNull(10_000) {
+                draftDefaults?.read(profile, force, device) ?: withTimeoutOrNull(10_000) {
                     val value = configRepo.get(profile)["model"] as? kotlinx.serialization.json.JsonPrimitive
                     value?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
                 } ?: error("Default model unavailable")
@@ -988,11 +1030,13 @@ class ChatViewModel @Inject constructor(
             if (!localDraft || storedSessionId != id || currentProfile != profile ||
                 draftModelRevision != revision || draftModelOwner() != owner) return@launch
             result.onSuccess { model ->
-                _defaultModel.value = model
-                if (!_explicitSessionOverride.value) _currentModel.value = model
-                backfillProvidersFromCatalog()
-                _draftModelRead.value = DraftModelReadState(loading = false)
+                applyDraftChoice(draftDefaults?.peek(profile, device) ?: ModelChoice(model))
+                if (draftDefaults == null) backfillProvidersFromCatalog()
             }.onFailure {
+                if (_defaultModel.value != null) {
+                    _draftModelRead.value = DraftModelReadState(loading = false)
+                    return@onFailure
+                }
                 // Full config and HTTP bodies may contain secrets; keep only the failed stage.
                 _draftModelRead.value = DraftModelReadState(loading = false,
                     error = com.hermes.client.data.error.AppError(
@@ -1004,7 +1048,7 @@ class ChatViewModel @Inject constructor(
     }
 
     private fun draftModelOwner(): List<String?> = accountSessions?.session?.value.let {
-        listOf(it?.baseUrl, it?.accountId, it?.selectedDeviceId)
+        listOf(it?.baseUrl, it?.accountId, it?.selectedDeviceId, it?.modelSyncGeneration)
     }
 
     fun firstTurn(text: String) = FirstTurn(text, _state.value.pendingAttachments,
@@ -1088,7 +1132,11 @@ class ChatViewModel @Inject constructor(
         val route = accountSessions?.transportRoutingContext() ?: return false
         if (route.accountId != boundSendAccountId || route.deviceId != device || !localDraft) return false
         draftLoadJob?.cancel()
+        draftObservation?.cancel()
         draftModelJob?.cancel()
+        if (profile == currentProfile && draftModelOwner() == localDraftOwner) {
+            _currentModel.value?.let { draftDefaults?.handoff(profile, id, device, ModelChoice(it, _currentProvider.value)) }
+        }
         storedSessionId = id
         sessionId = id
         currentProfile = profile
@@ -1113,6 +1161,7 @@ class ChatViewModel @Inject constructor(
         requestedDeviceId: String? = null,
     ) {
         localDraft = false
+        draftObservation?.cancel()
         localDraftOwner = null
         draftLoadJob?.cancel()
         draftModelRevision++
@@ -1199,9 +1248,18 @@ class ChatViewModel @Inject constructor(
         // Notifications name the task by this title; keep the runtime store in step.
         runtimeStore.setTitle(key, initialTitle?.takeIf { it.isNotBlank() } ?: cachedMeta?.title)
         displayedRuntime = null
-        _currentModel.value = cachedMeta?.model?.ifBlank { null }
-        _currentProvider.value = cachedMeta?.provider?.ifBlank { null }
         _botOrigin.value = com.hermes.client.ui.sessions.botOriginOf(cachedMeta)
+        val handoff = if (isNewSession && profile != null && _botOrigin.value == null)
+            draftDefaults?.transition(profile, id, resolvedDevice, consume = true) else null
+        // A fast first send can beat all model reads. Route it just like a warm handoff.
+        val scopedOpen = isNewSession && draftDefaults != null && _botOrigin.value == null
+        val target = if (scopedOpen && resolvedDevice != null) draftDefaults?.owner(resolvedDevice) else null
+        restoreOwner = target
+        val knownModel = cachedMeta?.model?.ifBlank { null }
+        _currentModel.value = knownModel ?: handoff?.model
+        _currentProvider.value = if (knownModel == null) handoff?.provider else cachedMeta.provider?.ifBlank { null }
+        _defaultModel.value = null
+        _defaultProvider.value = null
         _locallySentIds.value = emptySet()
         _workspace.value = null
         viewModelScope.launch {
@@ -1293,7 +1351,8 @@ class ChatViewModel @Inject constructor(
             if (runtimeKey == key && meta != null) {
                 _sessionTitle.value = displaySessionTitle(meta.title, fallbackTitle)
                 runtimeStore.setTitle(key, meta.title)
-                if (displayedRuntime == null) {
+                if (displayedRuntime == null && (handoff == null || !meta.model.isNullOrBlank() ||
+                        com.hermes.client.ui.sessions.botOriginOf(meta) != null)) {
                     _currentModel.value = meta.model?.ifBlank { null }
                     _currentProvider.value = meta.provider?.ifBlank { null }
                 }
@@ -1425,18 +1484,30 @@ class ChatViewModel @Inject constructor(
                         }
                 }
             }
-            // Load model options, profiles, and the slash-command catalog; failures are non-fatal
+            // Reuse this open's roster request, pinned to the destination for a new-chat handoff.
+            val roster = async {
+                runCatching {
+                    if (!scopedOpen) profileRepo.list() else {
+                        if (target == null) return@async null
+                        val route = com.hermes.client.data.auth.AccountRoutingContext(target.account, target.device)
+                        profileRepo.listFor(com.hermes.client.data.network.SendTransportOwner(route) {
+                            route.takeIf { draftDefaults?.owner(target.device) == target }
+                        })
+                    }
+                }.getOrNull()?.also { if (runtimeKey == key && !localDraft) _profiles.value = it }
+            }
             launch {
                 // Safety net only: the catalog store is normally warm from the app-start refresh.
                 catalogStore.refresh(force = false)
-                // The configured default is read on every open: the chip and sheet need it to
-                // tell "following the default" from a session override, and a brand-new session
-                // (no model in its metadata yet) falls back to it so the chip names the real
-                // model instead of a placeholder.
+                // Handoff is only for display. A restore action needs its own verified target.
                 runCatching {
-                    val cfg = configRepo.get(profile)
-                    val defaultModel = (cfg["model"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.ifBlank { null }
-                    if (storedSessionId == id) {
+                    val defaultModel = if (scopedOpen) {
+                        if (target == null || profile == null || draftDefaults?.owner(target.device) != target) return@runCatching
+                        draftDefaults.read(profile, force = true, device = target.device)
+                    } else (configRepo.get(profile)["model"] as?
+                        kotlinx.serialization.json.JsonPrimitive)?.content?.ifBlank { null }
+                    if (runtimeKey == key && !localDraft &&
+                        (target == null || draftDefaults?.owner(target.device) == target)) {
                         _defaultModel.value = defaultModel
                         _defaultProvider.value = null
                         // Never for a bot conversation: the profile default is this phone's
@@ -1448,11 +1519,19 @@ class ChatViewModel @Inject constructor(
                         ) {
                             _currentModel.value = defaultModel
                         }
-                        backfillProvidersFromCatalog()
+                        if (target == null) {
+                            backfillProvidersFromCatalog()
+                        } else {
+                            val row = roster.await()?.singleOrNull {
+                                (if (it.isDefault) "default" else it.name) == profile && it.model == defaultModel
+                            }
+                            if (runtimeKey == key && restoreOwner == target && draftDefaults?.owner(target.device) == target) {
+                                _defaultProvider.value = row?.provider?.takeIf { it.isNotBlank() }
+                            }
+                        }
                     }
                 }
             }
-            launch { runCatching { _profiles.value = profileRepo.list() } }
             launch { runCatching { _commands.value = chat.commandsCatalog() } }
             launch { refreshReasoning() }
         }
@@ -3853,9 +3932,21 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    internal fun hasRestoreProvider(provider: String?): Boolean = restoreOwner == null || provider != null
+
     /** Pin this session to the configured default; the profile default remains untouched. */
     fun restoreDefaultModel(onDone: () -> Unit) {
         val model = _defaultModel.value ?: return
+        if (localDraft && draftDefaults != null) {
+            _explicitSessionOverride.value = false
+            applyDraftChoice(ModelChoice(model, _defaultProvider.value))
+            _reasoningEffort.value = null
+            onDone()
+            return
+        }
+        restoreOwner?.let { owner ->
+            if (draftDefaults?.owner(owner.device) != owner || _defaultProvider.value == null) return
+        }
         val provider = _defaultProvider.value ?: com.hermes.client.ui.models.resolveModelProvider(
             catalogStore.state.value.providers, null, model,
         ) ?: return

@@ -1,3 +1,9 @@
+HG-289 keeps up to 32 confirmed new-chat defaults in app-private, non-backed-up storage scoped
+by server, account, login, Mac and role. The existing profile list supplies optional display hints.
+While connected in the foreground, Android refreshes the default and open draft roles every five
+minutes. A failed read keeps the previous label. Only explicit choices override the first turn.
+See `../docs/ANDROID_SMOKE.md` for timing and device checks.
+
 HG-282 adds a one-shot inexact wakeup to the Android 15+ five-hour gateway
 service cutoff. Delivery may be deferred, so local checks and system callbacks remain.
 HG-281 uses the same local matching as HG-279 during inbox refresh failures and recovery.

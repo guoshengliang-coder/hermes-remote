@@ -26,7 +26,12 @@ class ProfileManager @Inject constructor(
     private val profiles: ProfileRepository,
     private val accounts: com.hermes.client.data.auth.AccountSessionManager? = null,
 ) {
-    data class Catalog(val route: com.hermes.client.data.auth.AccountRoutingContext?, val profiles: List<ProfileDto>)
+    data class Catalog(
+        val route: com.hermes.client.data.auth.AccountRoutingContext?,
+        val profiles: List<ProfileDto>,
+        val login: String? = null,
+        val request: Long = 0,
+    )
     private val _catalog = MutableStateFlow(Catalog(null, emptyList()))
     val catalog = _catalog.asStateFlow()
     private val switchMutex = Mutex()
@@ -54,6 +59,8 @@ class ProfileManager @Inject constructor(
 
     private val refreshSequence = java.util.concurrent.atomic.AtomicLong()
 
+    internal val latestRequest: Long get() = refreshSequence.get()
+
     suspend fun refresh() = coroutineScope {
         val request = refreshSequence.incrementAndGet()
         val route = accounts?.routingContext()
@@ -76,7 +83,7 @@ class ProfileManager @Inject constructor(
         catalogRead?.onSuccess { items ->
             switchMutex.withLock {
                 if (isCurrent()) {
-                    _catalog.value = Catalog(route, items)
+                    _catalog.value = Catalog(route, items, login, request)
                     _list.value = items
                 }
             }

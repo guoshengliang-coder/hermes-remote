@@ -862,6 +862,9 @@ class HermesRestApi(
 
     suspend fun profiles(): List<ProfileDto> = get<ProfilesDto>("/api/profiles").profiles
 
+    internal suspend fun profilesFor(owner: SendTransportOwner): List<ProfileDto> =
+        json.decodeFromString<ProfilesDto>(getRaw("/api/profiles", owner.route.deviceId, owner = owner)).profiles
+
     /** The gateway's currently-active profile name (current takes precedence over active). */
     suspend fun activeProfile(): String? =
         get<ActiveProfileDto>("/api/profiles/active").let { it.current ?: it.active }

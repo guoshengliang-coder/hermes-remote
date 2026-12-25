@@ -198,11 +198,26 @@ object MessageContentSerializer : KSerializer<String?> {
     private val ATTACHMENT_REFERENCE_KEYS = listOf("url", "path", "file_path", "source")
 }
 
+/** Optional roster hints must never make a whole role list undecodable. */
+object ProfileHintSerializer : KSerializer<String?> {
+    override val descriptor = PrimitiveSerialDescriptor("ProfileHint", PrimitiveKind.STRING).nullable
+    override fun deserialize(decoder: Decoder): String? {
+        val raw = (decoder as JsonDecoder).decodeJsonElement() as? JsonPrimitive ?: return null
+        return raw.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() && it.none(Char::isISOControl) }
+    }
+
+    override fun serialize(encoder: Encoder, value: String?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeString(value)
+    }
+}
+
 @Serializable data class ProfileDto(
     val name: String,
     @SerialName("is_default") val isDefault: Boolean = false,
     @SerialName("display_name") val displayName: String? = null,
     @SerialName("bot_title") val botTitle: String? = null,
+    @Serializable(with = ProfileHintSerializer::class) val model: String? = null,
+    @Serializable(with = ProfileHintSerializer::class) val provider: String? = null,
 )
 @Serializable data class ProfilesDto(val profiles: List<ProfileDto> = emptyList())
 @Serializable data class ActiveProfileDto(val active: String? = null, val current: String? = null)

@@ -174,6 +174,7 @@ class ChatViewModelTest {
         runtimeStore: SessionRuntimeStore = newRuntimeStore(),
         defaultDispatcher: kotlinx.coroutines.CoroutineDispatcher = mainDispatcherRule.dispatcher,
         artifactDownloads: com.hermes.client.data.downloads.ArtifactDownloadManager? = null,
+        defaults: com.hermes.client.data.repository.DraftDefaultModelStore? = null,
     ): ChatViewModel {
         val runtimeJob = SupervisorJob()
         runtimeJobs += runtimeJob
@@ -190,8 +191,130 @@ class ChatViewModelTest {
                 projectsRepo, sessionRepo, profileManager, projectPrefs,
             ),
             botSendNotice, drafts, unsent, CoroutineScope(runtimeJob + Dispatchers.Main),
-            accountSessions, conversationDevices, artifactDownloads = artifactDownloads,
+            accountSessions, conversationDevices, artifactDownloads = artifactDownloads, draftDefaults = defaults,
         )
+    }
+
+    @Test fun local_draft_follows_cached_updates_until_manual_selection_and_restores_following() = runUnsentComposerTest {
+        val manager = mockk<com.hermes.client.data.auth.AccountSessionManager>()
+        every { manager.session } returns MutableStateFlow(null)
+        every { manager.routingContext() } returns com.hermes.client.data.auth.AccountRoutingContext("a", "mac")
+        val defaults = com.hermes.client.data.repository.DraftDefaultModelStore(
+            configRepo, manager, chatRepo, backgroundScope,
+        ) { testScheduler.currentTime }
+        fun set(model: String) = defaults.onDefaultSet(defaults.owner()!!, "work",
+            com.hermes.client.data.repository.ModelChoice(model, "p"))
+        set("a")
+        val vm = buildVm(defaults = defaults)
+        assertEquals("a", vm.initialModel("draft", "work", null, true, null))
+        vm.openLocalDraft("draft", "work", null)
+        assertEquals("a", vm.currentModel.value)
+        assertFalse(vm.draftModelRead.value.loading)
+        set("b")
+        runCurrent()
+        assertEquals("b", vm.currentModel.value)
+        assertNull(vm.firstTurn("hello").model)
+        vm.onSelectFromSheet("other", "chosen") {}
+        vm.setReasoning("high")
+        set("c")
+        runCurrent()
+        assertEquals("c", vm.defaultModel.value)
+        assertEquals("chosen", vm.firstTurn("hello").model)
+        assertEquals("high", vm.firstTurn("hello").reasoning)
+        vm.restoreDefaultModel {}
+        assertEquals("c", vm.currentModel.value)
+        assertNull(vm.firstTurn("hello").model)
+        coVerify(exactly = 0) { configRepo.getDraftConfig(any(), any()) }
+    }
+
+    @Test fun local_draft_handoff_survives_empty_metadata_but_restore_needs_fresh_config() = runUnsentComposerTest {
+        val manager = mockk<com.hermes.client.data.auth.AccountSessionManager>()
+        every { manager.session } returns MutableStateFlow(null)
+        every { manager.routingContext() } returns com.hermes.client.data.auth.AccountRoutingContext("a", "mac")
+        val defaults = com.hermes.client.data.repository.DraftDefaultModelStore(
+            configRepo, manager, chatRepo, backgroundScope,
+        ) { testScheduler.currentTime }
+        defaults.onDefaultSet(defaults.owner()!!, "work", com.hermes.client.data.repository.ModelChoice("default"))
+        coEvery { configRepo.getDraftConfig("work", any()) } returns buildJsonObject { put("model", "changed") }
+        coEvery { profileRepo.listFor(match { it.route.deviceId == "mac" }) } returns listOf(
+            ProfileDto("other", model = "changed", provider = "wrong"),
+            ProfileDto("work", model = "old", provider = "stale"),
+        )
+        coEvery { modelRepo.providers(any()) } returns listOf(
+            com.hermes.client.data.network.ModelProviderDto("wrong", isCurrent = true, models = listOf("changed")),
+        )
+        defaults.handoff("work", "new", "mac", com.hermes.client.data.repository.ModelChoice("manual", "p"))
+        every { sessionRepo.cachedSession(any(), any(), any()) } returns null
+        coEvery { sessionRepo.sessionMeta(any(), any(), any()) } returns com.hermes.client.domain.Session("new", "test", null, null, 0, "work")
+        val vm = buildVm(defaults = defaults)
+        assertEquals("manual", vm.initialModel("new", "work", "mac", false, null))
+        vm.open("new", "work", isNewSession = true, requestedDeviceId = "mac")
+        assertEquals("manual", vm.currentModel.value)
+        runCurrent()
+        assertEquals("manual", vm.currentModel.value)
+        assertEquals("changed", vm.defaultModel.value)
+        assertNull(vm.defaultProvider.value)
+        assertFalse(vm.hasRestoreProvider(vm.defaultProvider.value))
+        vm.restoreDefaultModel { error("unverified provider") }
+        runCurrent()
+        coVerify(exactly = 0) { chatRepo.switchSessionModel(any(), any(), any(), any()) }
+        coVerify(exactly = 1) { configRepo.getDraftConfig("work", any()) }
+
+        coEvery { profileRepo.listFor(any()) } returns listOf(ProfileDto("work", model = "changed", provider = "correct"))
+        defaults.handoff("work", "second", "mac", com.hermes.client.data.repository.ModelChoice("changed", "p"))
+        coEvery { sessionRepo.sessionMeta("second", any(), any()) } returns
+            com.hermes.client.domain.Session("second", "test", "changed", "p", 1, "work")
+        backgroundScope.launch { vm.sessionModelOverridden.collect {} }
+        vm.open("second", "work", isNewSession = true, requestedDeviceId = "mac")
+        runCurrent()
+        assertEquals("correct", vm.defaultProvider.value)
+        assertEquals("p", vm.currentProvider.value)
+        assertTrue(vm.sessionModelOverridden.value)
+        assertTrue(vm.hasRestoreProvider(vm.defaultProvider.value))
+    }
+
+    @Test fun local_draft_first_send_before_model_arrives_still_resolves_the_destination_mac() = runUnsentComposerTest {
+        val manager = mockk<com.hermes.client.data.auth.AccountSessionManager>()
+        every { manager.session } returns MutableStateFlow(null)
+        every { manager.routingContext() } returns com.hermes.client.data.auth.AccountRoutingContext("a", "A")
+        every { manager.transportRoutingContext() } returns com.hermes.client.data.auth.AccountRoutingContext("a", "B")
+        val defaults = com.hermes.client.data.repository.DraftDefaultModelStore(
+            configRepo, manager, chatRepo, backgroundScope,
+        ) { testScheduler.currentTime }
+        every { sessionRepo.cachedSession(any(), any(), any()) } returns null
+        coEvery { profileRepo.listFor(match { it.route.deviceId == "B" }) } returns
+            listOf(ProfileDto("work", model = "b-model", provider = "b-provider"))
+        coEvery { configRepo.getDraftConfig("work", match { it.route.deviceId == "B" }) } returns
+            buildJsonObject { put("model", "b-model") }
+        val vm = buildVm(defaults = defaults)
+        vm.open("fast", "work", isNewSession = true, requestedDeviceId = "B")
+        runCurrent()
+        assertEquals("b-model", vm.defaultModel.value)
+        assertEquals("b-provider", vm.defaultProvider.value)
+        coVerify(exactly = 0) { configRepo.get("work") }
+        coVerify(exactly = 0) { profileRepo.list() }
+    }
+
+    @Test fun local_draft_from_another_chat_uses_its_mac_instead_of_the_selected_mac() = runUnsentComposerTest {
+        val manager = mockk<com.hermes.client.data.auth.AccountSessionManager>()
+        every { manager.session } returns MutableStateFlow(null)
+        every { manager.routingContext() } returns com.hermes.client.data.auth.AccountRoutingContext("a", "A")
+        every { manager.transportRoutingContext() } returns com.hermes.client.data.auth.AccountRoutingContext("a", "B")
+        val defaults = com.hermes.client.data.repository.DraftDefaultModelStore(
+            configRepo, manager, chatRepo, backgroundScope,
+        ) { testScheduler.currentTime }
+        defaults.onDefaultSet(defaults.owner()!!, "work", com.hermes.client.data.repository.ModelChoice("on-A"))
+        coEvery { configRepo.getDraftConfig("work", match { it.route.deviceId == "B" }) } returns
+            buildJsonObject { put("model", "on-B") }
+        val vm = buildVm(defaults = defaults)
+        assertNull(vm.initialModel("draft", "work", "B", true, null))
+        vm.openLocalDraft("draft", "work", null, "B")
+        runCurrent()
+        assertEquals("on-B", vm.currentModel.value)
+        assertEquals("on-A", defaults.peek("work")?.model)
+        assertNull(vm.firstTurn("hello").model)
+        every { manager.transportRoutingContext() } returns com.hermes.client.data.auth.AccountRoutingContext("a", "A")
+        assertNull(defaults.peek("work", "B"))
     }
 
     @Test fun local_draft_model_does_not_wait_for_projects() = runUnsentComposerTest {

@@ -3,6 +3,8 @@ package com.hermes.client.ui.models
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hermes.client.data.network.ModelProviderDto
+import com.hermes.client.data.repository.DraftDefaultModelStore
+import com.hermes.client.data.repository.ModelChoice
 import com.hermes.client.data.repository.ModelCatalogStore
 import com.hermes.client.data.repository.ModelRepository
 import com.hermes.client.data.repository.ProfileManager
@@ -43,7 +45,9 @@ class ModelsViewModel @Inject constructor(
     private val configRepo: com.hermes.client.data.repository.ConfigRepository,
     private val catalogStore: ModelCatalogStore,
     private val reasoningPresets: com.hermes.client.data.repository.ReasoningPresetStore,
+    private val draftDefaults: DraftDefaultModelStore? = null,
 ) : ViewModel() {
+    private var writeRevision = 0L
     private val _state = MutableStateFlow(ModelsUiState())
     val state: StateFlow<ModelsUiState> = _state.asStateFlow()
 
@@ -135,10 +139,12 @@ class ModelsViewModel @Inject constructor(
      * The list is useful even when the config read fails (the summary card just hides).
      */
     private suspend fun loadDefault(profile: String?) {
+        val revision = writeRevision
         val defaultModel = runCatching {
             (configRepo.get(profile)["model"] as? kotlinx.serialization.json.JsonPrimitive)
                 ?.content?.ifBlank { null }
         }.getOrNull()
+        if (revision != writeRevision) return
         val providers = _state.value.providers
         _state.value = _state.value.copy(
             defaultModel = defaultModel,
@@ -157,9 +163,20 @@ class ModelsViewModel @Inject constructor(
         if (_state.value.pendingKey != null) return
         val key = com.hermes.client.data.repository.favKey(provider, model)
         _state.value = _state.value.copy(pendingKey = key, message = null)
+        val profile = profileManager.active.value
+        val owner = draftDefaults?.owner()
         viewModelScope.launch {
-            runCatching { models.set(provider, model, profileManager.active.value) }
+            runCatching { models.set(provider, model, profile) }
                 .onSuccess {
+                    writeRevision++
+                    if (owner != null) {
+                        if (profile.isNullOrBlank()) draftDefaults.refreshAfterImplicitWrite(owner)
+                        else draftDefaults.onDefaultSet(owner, profile, ModelChoice(model, provider))
+                    }
+                    if (owner != draftDefaults?.owner() || profile != profileManager.active.value) {
+                        _state.value = _state.value.copy(pendingKey = null)
+                        return@onSuccess
+                    }
                     // Optimistic: mark the new default in place instead of flashing a full reload;
                     // the shared store refresh updates isCurrent flags here AND in the chat sheet.
                     _state.value = _state.value.copy(
