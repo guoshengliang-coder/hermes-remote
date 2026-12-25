@@ -196,7 +196,7 @@ fun ChatScreen(
         }
     }
     LaunchedEffect(sessionId, sessionDeviceId, ownerProfile, initialTitle, isNewSession) {
-        if (localDraft) vm.openLocalDraft(sessionId, ownerProfile, draftCwd) else vm.open(
+        if (localDraft) vm.openLocalDraft(sessionId, ownerProfile, draftCwd, sessionDeviceId) else vm.open(
             sessionId,
             ownerProfile,
             initialTitle,
@@ -254,7 +254,9 @@ fun ChatScreen(
     val workspace by vm.workspace.collectAsStateWithLifecycle()
     val workspaceProjects by vm.workspaceProjects.collectAsStateWithLifecycle()
     var projectSheetOpen by rememberSaveable(sessionId) { mutableStateOf(false) }
-    val currentModel by vm.currentModel.collectAsStateWithLifecycle()
+    val loadedModel by vm.currentModel.collectAsStateWithLifecycle()
+    val currentModel = if (isNewSession || localDraft)
+        vm.initialModel(sessionId, ownerProfile, sessionDeviceId, localDraft, loadedModel) else loadedModel
     val draftModelRead by vm.draftModelRead.collectAsStateWithLifecycle()
     val botOrigin by vm.botOrigin.collectAsStateWithLifecycle()
     val locallySentIds by vm.locallySentIds.collectAsStateWithLifecycle()
@@ -2267,6 +2269,7 @@ fun ChatScreen(
         val catalogRefreshing by vm.catalogRefreshing.collectAsStateWithLifecycle()
         val modelOverridden by vm.sessionModelOverridden.collectAsStateWithLifecycle()
         val defaultModel by vm.defaultModel.collectAsStateWithLifecycle()
+        val defaultProvider by vm.defaultProvider.collectAsStateWithLifecycle()
         val sheetReasoning by vm.reasoningEffort.collectAsStateWithLifecycle()
         val reasoningPending by vm.reasoningPending.collectAsStateWithLifecycle()
         val reasoningPresets by vm.reasoningPresetMap.collectAsStateWithLifecycle()
@@ -2275,7 +2278,7 @@ fun ChatScreen(
         val instanceState = vm.instanceModels?.state?.collectAsStateWithLifecycle()?.value
         // The session's provider may be unknown (old metadata); resolve it from the catalog so
         // the current row/group can be marked.
-        val resolvedCurrentProvider = com.hermes.client.ui.models.resolveModelProvider(
+        val resolvedCurrentProvider = if (localDraft) currentProvider else com.hermes.client.ui.models.resolveModelProvider(
             providers, currentProvider, currentModel,
         )
         // Collapsible groups: null until the user touches a header, meaning "auto" — favorites
@@ -2307,7 +2310,7 @@ fun ChatScreen(
                     if (default != null) localized(language, "此对话覆盖（默认是 $default）", "This chat override (default: $default)")
                     else localized(language, "此对话覆盖", "This chat override")
                 } else localized(language, "跟随默认", "Following default"),
-                showRestore = modelOverridden && defaultModel != null,
+                showRestore = modelOverridden && defaultModel != null && vm.hasRestoreProvider(defaultProvider),
             )
         }
         com.hermes.client.ui.models.ModelSelectorSheet(
@@ -2595,7 +2598,8 @@ fun ChatScreen(
         NewProfileChat(choices, connState, creatingNewChat, {
             choosingNewProfile = false
             pendingShareFormat = null
-        }, shareDestination = pendingShareFormat != null) { owner, turn ->
+        }, shareDestination = pendingShareFormat != null,
+            destinationDevice = sessionDeviceId ?: vm.newChatDevice()) { owner, turn ->
             val format = pendingShareFormat
             if (!creatingNewChat) {
                 creatingNewChat = true

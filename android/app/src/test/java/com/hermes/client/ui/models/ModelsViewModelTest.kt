@@ -78,6 +78,28 @@ class ModelsViewModelTest {
     private fun buildVm(store: com.hermes.client.data.repository.ModelCatalogStore = buildStore()) =
         ModelsViewModel(models, favoritesStore, profileManager, configRepo, store, mockk(relaxed = true))
 
+    @Test fun only_successful_settings_write_updates_the_target_draft_default() = runTest {
+        val account = mockk<com.hermes.client.data.auth.AccountSessionManager>()
+        every { account.session } returns MutableStateFlow(null)
+        every { account.routingContext() } returns com.hermes.client.data.auth.AccountRoutingContext("user", "mac")
+        val defaults = com.hermes.client.data.repository.DraftDefaultModelStore(
+            configRepo, account, chatRepo, backgroundScope,
+        ) { testScheduler.currentTime }
+        activeProfile.value = "work"
+        val vm = ModelsViewModel(models, favoritesStore, profileManager, configRepo,
+            buildStore(), mockk(relaxed = true), defaults)
+        runCurrent()
+        vm.select("alt", "shared")
+        runCurrent()
+        assertEquals("shared", defaults.peek("work")?.model)
+        assertEquals("alt", defaults.peek("work")?.provider)
+        assertNull(defaults.peek("default"))
+        coEvery { models.set(any(), any(), any()) } throws java.io.IOException()
+        vm.select("other", "shared")
+        runCurrent()
+        assertEquals("alt", defaults.peek("work")?.provider)
+    }
+
     // The settings page edits exactly the default slot, so it must show the current default —
     // previously it passed nulls and never marked any row.
     @Test fun load_surfaces_default_model_and_its_provider() = runTest {

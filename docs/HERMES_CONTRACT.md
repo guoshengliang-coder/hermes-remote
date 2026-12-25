@@ -87,6 +87,14 @@ This shape was checked against `hermes_cli/web_routers/models.py:get_model_info`
 Hermes source and the pinned 0.21.3 OpenAPI fixture. Android and Desktop do not call the new
 Connector route; their existing model and configuration behavior is unchanged.
 
+HG-289 Android consumes optional string `model` and `provider` hints on `GET /api/profiles` rows.
+Checked against local upstream a6a705983d7, `hermes_cli/profiles.py:_read_config_model` and
+`web_routers/profiles.py:_profile_to_dict`. Missing, blank or non-string fields are ignored individually.
+Raw profile configuration can differ from resolved runtime metadata. Android continues to read
+the profile-scoped `/api/config` for the configured default. The browser-only capability negotiation
+does not guarantee Android support for the Connector metadata route. No model probe or new endpoint
+is required. Session model confirmation still takes priority.
+
 ## Adapted upstream version
 
 | Field | Value |

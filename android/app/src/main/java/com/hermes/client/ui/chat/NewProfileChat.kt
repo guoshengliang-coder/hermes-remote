@@ -38,7 +38,7 @@ data class FirstTurnCreation(
 internal fun NewProfileChat(
     profiles: List<ProfileDto>, connection: ConnectionState, busy: Boolean,
     onClose: () -> Unit, shareDestination: Boolean = false,
-    initialCwd: String? = null, initialProjectProfile: String? = null,
+    initialCwd: String? = null, initialProjectProfile: String? = null, destinationDevice: String? = null,
     onCreate: (String, FirstTurn?) -> Unit,
 ) {
     val hidden = LocalHiddenProfiles.current
@@ -66,7 +66,7 @@ internal fun NewProfileChat(
     NewChatWindow(onDismiss = onClose) {
         CompositionLocalProvider(LocalViewModelStoreOwner provides storeOwner) {
             val vm: ChatViewModel = hiltViewModel()
-            if (owner != null) ChatScreen(sessionId = draftId, sessionProfile = owner, isNewSession = true, vm = vm,
+            if (owner != null) ChatScreen(sessionId = draftId, sessionDeviceId = destinationDevice, sessionProfile = owner, isNewSession = true, vm = vm,
                 localDraft = true, draftCwd = initialCwd.takeIf { owner == initialProjectProfile }, draftBusy = busy,
                 onMenu = onClose,
                 onDraftSend = { turn -> if (!busy && !submitted) { submitted = true; onCreate(owner, turn) } },
