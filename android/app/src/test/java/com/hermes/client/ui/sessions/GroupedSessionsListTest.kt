@@ -7,6 +7,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
@@ -17,6 +20,8 @@ import androidx.compose.ui.unit.Density
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.RoborazziTaskType
+import com.hermes.client.data.progress.SendListFeedback
+import com.hermes.client.data.repository.PendingSendConversation
 import com.hermes.client.data.progress.SessionRunPhase
 import com.hermes.client.data.progress.SessionRuntime
 import com.hermes.client.data.progress.SessionRuntimeKey
@@ -59,6 +64,11 @@ class GroupedSessionsListTest {
     private val rows = mutableStateOf(listOf(c, a, b))
     private val pins = mutableStateOf(setOf("a", "b", "c"))
     private val phases = mutableStateOf(emptyMap<String, SessionRunPhase>())
+    private val send = SendListFeedback(
+        "op", PendingSendConversation("account", "mac-a", "personal", "c", null, false), "", now, prepared = true,
+    )
+    private val returned = mutableStateOf<SendListFeedback?>(null)
+    private var reveals = 0
     private var opened: Session? = null
 
     private fun show(dark: Boolean = false, fontScale: Float = 1f) {
@@ -76,6 +86,8 @@ class GroupedSessionsListTest {
                         Surface {
                             GroupedSessionsList(
                                 sessions = rows.value,
+                                returnedSend = returned.value,
+                                onRevealHandled = { reveals++; returned.value = null },
                                 isPinned = { it.id in pins.value },
                                 runtimeFor = { s -> phases.value[s.id]?.let {
                                     SessionRuntime(SessionRuntimeKey(s.profile, s.id, s.deviceId), phase = it)
@@ -92,6 +104,57 @@ class GroupedSessionsListTest {
         }
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
+    }
+
+    @Test fun sentRowIsRevealedOnceAfterDelayedRegroupingBelowManyPins() {
+        val fillers = (1..48).map { session("row-$it").copy(lastActive = now - 1000) }
+        pins.value = fillers.take(16).map { it.id }.toSet()
+        rows.value = fillers + c.copy(lastActive = now - 10 * 86_400_000L)
+        show()
+        compose.mainClock.autoAdvance = true
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToIndex(50)
+        compose.onNodeWithText(c.title).assertIsDisplayed()
+        compose.runOnIdle { returned.value = send }
+        compose.runOnIdle { assertEquals(0, reveals) }
+        compose.runOnIdle { rows.value = fillers + c }
+        compose.onNodeWithText(c.title).assertIsDisplayed()
+        assertEquals(1, reveals)
+        capture("sent-return")
+        list.performScrollToIndex(45)
+        compose.runOnIdle { rows.value = rows.value + b }
+        compose.onNodeWithText(c.title).assertDoesNotExist()
+    }
+
+    @Test fun returnExpandsOnlyTargetSectionAndIgnoresOtherProfiles() {
+        pins.value = setOf(a.id)
+        rows.value = listOf(a, b, c.copy(profile = "other"))
+        show()
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("已置顶").performClick()
+        compose.onNodeWithText("今天").performClick()
+        compose.runOnIdle { returned.value = send }
+        compose.onNodeWithText(c.title).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(0, reveals) }
+        compose.runOnIdle { rows.value = listOf(a, b, c) }
+        compose.onNodeWithText(c.title).assertIsDisplayed()
+        compose.onNodeWithText(a.title).assertDoesNotExist()
+        assertEquals(1, reveals)
+    }
+
+    @Test fun alreadyVisibleRowKeepsItsPositionAndBackgroundReorderDoesNotFollowIt() {
+        pins.value = emptySet()
+        rows.value = listOf(a, b, c) + (1..40).map { session("row-$it") }
+        show()
+        compose.mainClock.autoAdvance = true
+        val before = compose.onNodeWithText(c.title).fetchSemanticsNode().boundsInRoot
+        compose.runOnIdle { returned.value = send }
+        assertEquals(before, compose.onNodeWithText(c.title).fetchSemanticsNode().boundsInRoot)
+        assertEquals(1, reveals)
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(34)
+        compose.runOnIdle { rows.value = listOf(c.copy(lastActive = now + 1000)) + rows.value.filterNot { it.id == c.id } }
+        compose.onNodeWithText(c.title).assertDoesNotExist()
+        assertEquals(1, reveals)
     }
 
     private fun capture(name: String): IntArray {

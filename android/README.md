@@ -4,6 +4,9 @@ While connected in the foreground, Android refreshes the default and open draft 
 minutes. A failed read keeps the previous label. Only explicit choices override the first turn.
 See `../docs/ANDROID_SMOKE.md` for timing and device checks.
 
+HG-288 reveals the existing chat sent from this visit once when returning to Chats.
+Read-only visits retain their scroll position. See the device cases in `../docs/ANDROID_SMOKE.md`.
+
 HG-282 adds a one-shot inexact wakeup to the Android 15+ five-hour gateway
 service cutoff. Delivery may be deferred, so local checks and system callbacks remain.
 HG-281 uses the same local matching as HG-279 during inbox refresh failures and recovery.

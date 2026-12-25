@@ -161,6 +161,7 @@ fun ChatScreen(
     onDraftSend: ((FirstTurn) -> Unit)? = null,
     draftRoleSwitch: (@Composable () -> Unit)? = null,
     greetingHourOfDay: Int = java.time.LocalTime.now().hour,
+    onUserBack: () -> Unit = onMenu,
 ) {
     val language = LocalAppLanguage.current
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -435,7 +436,7 @@ fun ChatScreen(
     androidx.activity.compose.BackHandler(
         enabled = !searchOpen && !composerFocused && fullscreenTableRaw == null && fullscreenPreviewPath == null && viewerOwner == null,
     ) {
-        onMenu()
+        onUserBack()
     }
     val focusRequester = remember(sessionId) { FocusRequester() }
 
@@ -1357,7 +1358,7 @@ fun ChatScreen(
                 creatingNewChat = creatingNewChat,
                 refreshingConversation = refreshingConversation,
                 promptsLabel = promptListTitle(botOrigin, language),
-                onBack = onMenu,
+                onBack = onUserBack,
                 onNewChat = startNewChat,
                 onSearch = { searchOpen = true },
                 onPrompts = { promptListTick = System.currentTimeMillis() },

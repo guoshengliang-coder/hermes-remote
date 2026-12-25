@@ -336,6 +336,8 @@ fun HermesNav(
     val defaultDevice by shellVm.defaultDevice.collectAsStateWithLifecycle()
     val activeProfile by shellVm.active.collectAsStateWithLifecycle()
     LaunchedEffect(hasConfig, repairCompletion) { shellVm.refreshWorkspaceIdentity() }
+    // Only an entry opened by a regular Chats row can return a send to this workspace.
+    val visit = remember(workspaceIdentity, defaultDevice, activeProfile) { ChatListVisit() }
     val listStateHolder = androidx.compose.runtime.key(workspaceIdentity) { rememberSaveableStateHolder() }
     val chatStateHolder = androidx.compose.runtime.key(workspaceIdentity) {
         rememberSaveable(saver = SessionUiStateCache.Saver) { SessionUiStateCache() }
@@ -431,15 +433,26 @@ fun HermesNav(
                             foregroundRecovery?.register("sessions") { vm.recoverForForeground() }
                             onDispose { foregroundRecovery?.unregister("sessions") }
                         }
+                        val openRow: (ChatLaunch) -> Unit = { target ->
+                            val args = backStackEntry?.arguments
+                            if (args?.getString("id") != target.sessionId || args.getString("device") != target.deviceId ||
+                                args.getString("profile") != target.profile
+                            ) openChat(target)
+                        }
                         SessionsScreen(
                             vm = vm, companion = route != "sessions",
                             selectedSession = backStackEntry?.arguments?.getString("id"),
                             selectedDevice = backStackEntry?.arguments?.getString("device") ?: defaultDevice,
                             selectedProfile = backStackEntry?.arguments?.getString("profile") ?: activeProfile,
-                            onOpen = { target ->
-                                val args = backStackEntry?.arguments
-                                if (args?.getString("id") != target.sessionId || args.getString("device") != target.deviceId || args.getString("profile") != target.profile) openChat(target)
+                            onOpen = openRow,
+                            onOpenRegular = { target ->
+                                val before = nav.currentBackStackEntry
+                                openRow(target)
+                                val after = nav.currentBackStackEntry
+                                if (after != before) visit.open(after?.id)
                             },
+                            returnedSendIds = if (route == "sessions") visit.returnedSendIds else emptyList(),
+                            onRevealHandled = visit::clear,
                             onOpenCard = openCard,
                             onOpenSearch = { nav.navigate("search") { launchSingleTop = true } },
                             onOpenProjects = { push("projects") }, onOpenArchived = { push("archived") },
@@ -562,6 +575,12 @@ fun HermesNav(
                     initialQuery = entry.arguments?.getString("q"),
                     vm = vm,
                     onMenu = backToList,
+                    onUserBack = {
+                        if (nav.previousBackStackEntry?.destination?.route == "sessions") {
+                            visit.back(entry.id, vm.visitSendIds)
+                        }
+                        backToList()
+                    },
                     onSearchAll = { q -> nav.navigate("search?q=${Uri.encode(q)}") { launchSingleTop = true } },
                     onNewChat = { launch ->
                         openStackedChat(chatRoute(launch))
@@ -728,5 +747,25 @@ fun HermesNav(
             onRecheck = { shellVm.recheckHealth() },
             onDismiss = { shellVm.clearHealthRecheckResult(); showHealthSheet = false },
         )
+    }
+}
+
+internal class ChatListVisit {
+    private var entryId: String? = null
+    var returnedSendIds by mutableStateOf(emptyList<String>())
+        private set
+
+    fun open(id: String?) {
+        entryId = id
+        clear()
+    }
+
+    fun back(id: String, sendIds: List<String>) {
+        returnedSendIds = if (entryId == id) sendIds else emptyList()
+        entryId = null
+    }
+
+    fun clear() {
+        returnedSendIds = emptyList()
     }
 }

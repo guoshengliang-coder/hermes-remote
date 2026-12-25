@@ -192,6 +192,13 @@ class SessionsViewModel @Inject constructor(
             .catch { emit(emptySet()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    internal val sendFeedback = runtimeStore.sendListFeedback.asStateFlow()
+
+    internal fun ownsSend(entry: com.hermes.client.data.progress.SendListFeedback): Boolean {
+        val account = accountSessions?.session?.value ?: return false
+        return entry.owner.accountId == account.accountId && entry.owner.deviceId == account.selectedDeviceId
+    }
+
     val sessionsWithPendingSends: StateFlow<List<Session>> = combine(
         state,
         unsentStore.pendingConversations.catch { emit(emptyList()) },
