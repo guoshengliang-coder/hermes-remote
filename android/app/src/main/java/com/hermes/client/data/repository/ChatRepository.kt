@@ -114,6 +114,32 @@ internal fun parseActiveSessions(result: JsonElement): ActiveSessionsSnapshot {
     })
 }
 
+// Only opt-in paged project rows use turn leases. The similarly named REST
+// field is a five-minute recency heuristic and must never feed this parser.
+internal fun projectRunFlags(result: JsonElement, profile: String): Map<String, Boolean> {
+    val projects = (result as? JsonObject)?.get("projects") as? JsonArray ?: return emptyMap()
+    val flags = mutableMapOf<String, Boolean>()
+    val seen = mutableSetOf<String>()
+    for (item in projects) {
+        val project = item as? JsonObject ?: return emptyMap()
+        for (field in listOf("previewSessions", "shelfSessions")) {
+            val rows = project[field] as? JsonArray ?: return emptyMap()
+            for (element in rows) {
+                val row = element as? JsonObject ?: return emptyMap()
+                if (row["profile"] != JsonPrimitive(profile)) continue
+                val id = (row["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
+                if (!seen.add(id)) {
+                    flags.remove(id)
+                    continue
+                }
+                val flag = row["is_active"] as? JsonPrimitive ?: continue
+                if (!flag.isString) flag.booleanOrNull?.let { flags[id] = it }
+            }
+        }
+    }
+    return flags
+}
+
 class ChatRepository(private val client: HermesGatewayClient) {
     /**
      * Identifies this client to Hermes on `session.create` and `session.resume`.
@@ -280,6 +306,9 @@ class ChatRepository(private val client: HermesGatewayClient) {
         parseActiveSessions(client.call("session.active_list", buildJsonObject {
             if (!profile.isNullOrBlank()) put("profile", profile)
         }))
+
+    internal suspend fun projectRuns(profile: String, device: String?, generation: Int): Map<String, Boolean> =
+        client.projectRunSnapshot(profile, device, generation)?.let { projectRunFlags(it, profile) }.orEmpty()
 
     suspend fun submit(sessionId: String, text: String, queueOnly: Boolean = false) {
         client.call("prompt.submit", buildJsonObject {

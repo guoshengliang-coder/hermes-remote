@@ -540,6 +540,14 @@ at build time (and checks this table against) and which the dev mock enforces in
 does not return a profile field. Android only applies a stored-id match when its known identities
 are unambiguous, and falls back to the older probe path when this method is unavailable.
 
+The active list is process-local. On foreground chat open Android also accepts an optional
+`client.capabilities` result of `project_sessions_paging: true` on the same socket (checked against
+750c82d8c6). Only then can it read `projects.tree` with profile, per_project_limit=1 and
+session_limit=500. In projects[].previewSessions and shelfSessions a unique matching profile and
+stored id with boolean is_active supplies a display hint from turn leases. Missing or ambiguous
+evidence is unknown. Never use REST recency for this, infer control rights or require the extension
+of an older peer.
+
 Android drains queued entries after an explicit idle row for the bound live handle. Queue-drained
 `prompt.submit` sets `queued: true` so a turn that starts between that read and delivery does not
 get redirected by the follow-up. The installed Hermes handler distinguishes this flag in

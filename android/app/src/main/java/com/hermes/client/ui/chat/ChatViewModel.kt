@@ -1639,6 +1639,7 @@ class ChatViewModel @Inject constructor(
                 // staring at when they press it (HG-57: upstream ran for minutes, the screen showed
                 // nothing, and the refresh they reached for never sent a single resume).
                 runtimeStore.probe(key, force = true, includeIdle = true)
+                runtimeStore.checkVisibleRun(key, snapshotRead = true)
                 // Hermes answers session.resume with session.info{running}; give it a beat to land
                 // so the outcome reported below is the confirmed one, not the stale one. Waiting
                 // for the belief to *change* rather than for it to become false, because either
@@ -1664,7 +1665,7 @@ class ChatViewModel @Inject constructor(
                 if (runtimeKey != key || storedSessionId != id) return@launch
                 val result = runtimeStore.acceptManualHistory(key, organizedHistory)
                 val after = runtimeStore.runtimes.value[key]
-                val stillActive = after?.let { it.phase.isActive || it.chat.isGenerating } == true
+                val stillActive = after?.let { it.phase.isActive || it.chat.isGenerating || it.chat.remoteRunning } == true
                 runtimeStore.markRead(key)
                 // Publish the committed runtime before the success event. The normal runtime
                 // collector will observe the same value, but relying on collector scheduling here
@@ -3788,7 +3789,7 @@ class ChatViewModel @Inject constructor(
 
     /** Called by the composable lifecycle; opening/refreshing history is not itself a read receipt. */
     fun setScreenVisible(openedSessionId: String, visible: Boolean) {
-        if (storedSessionId != openedSessionId) return
+        if (localDraft || storedSessionId != openedSessionId) return
         runtimeKey?.let { runtimeStore.setVisible(it, visible) }
     }
 

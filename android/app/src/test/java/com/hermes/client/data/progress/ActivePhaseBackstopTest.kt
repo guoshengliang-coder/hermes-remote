@@ -86,6 +86,104 @@ class ActivePhaseBackstopTest : SessionRuntimeTest() {
         coVerify(exactly = 1) { f.chat.resume("s1", "personal") }
     }
 
+    @Test fun openingInForegroundReadsStatusOnceWithoutAttaching() = runTest {
+        val f = fixture()
+        f.store.setAppInForeground(true)
+        val key = f.store.register("s1", "personal")
+        coEvery { f.chat.activeSessions("personal") } returns ActiveSessionsSnapshot(
+            listOf(ActiveSession("pc", "s1", ActiveSessionStatus.WORKING)),
+        )
+        f.store.setVisible(key, true)
+        f.store.setVisible(key, true)
+        runCurrent()
+        coVerify(exactly = 1) { f.chat.activeSessions("personal") }
+        coVerify(exactly = 0) { f.chat.resume(any(), any()) }
+    }
+
+    @Test fun remoteLeaseIsDisplayOnlyAndExpiresWhenNoLongerWatched() = runTest {
+        val f = fixture()
+        val key = f.store.register("s1", "personal")
+        f.store.setAppInForeground(true)
+        coEvery { f.chat.activeSessions("personal") } returns ActiveSessionsSnapshot(
+            listOf(ActiveSession("short", "s1", ActiveSessionStatus.IDLE)),
+        )
+        coEvery { f.chat.projectRuns("personal", null, any()) } returns mapOf("s1" to true)
+        f.store.setVisible(key, true)
+        runCurrent()
+        val observed = f.store.runtimes.value.getValue(key)
+        assertTrue(observed.chat.remoteRunning)
+        assertFalse(observed.chat.isGenerating)
+        assertFalse(observed.hasActiveWork)
+        assertEquals(SessionRunPhase.IDLE, observed.phase)
+        f.store.setVisible(key, false)
+        advanceTimeBy(75_001L)
+        assertFalse(f.store.runtimes.value.getValue(key).chat.remoteRunning)
+    }
+
+    @Test fun listNoticeSharesPendingOpenCheck() = runTest {
+        val f = fixture()
+        val key = f.store.register("s1", "personal")
+        f.store.setAppInForeground(true)
+        val pending = kotlinx.coroutines.CompletableDeferred<ActiveSessionsSnapshot>()
+        coEvery { f.chat.activeSessions("personal") } coAnswers { pending.await() }
+        coEvery { f.chat.projectRuns("personal", null, any()) } returns mapOf("s1" to true)
+        f.store.setVisible(key, true)
+        runCurrent()
+        f.events.emit(event(SESSIONS_CHANGED_EVENT, "s1"))
+        runCurrent()
+        pending.complete(ActiveSessionsSnapshot(emptyList()))
+        runCurrent()
+        coVerify(exactly = 1) { f.chat.activeSessions("personal") }
+        assertTrue(f.store.runtimes.value.getValue(key).chat.remoteRunning)
+    }
+
+    @Test fun repeatedIdleInfoDuringOpenDoesNotDiscardLease() = runTest {
+        val f = fixture()
+        val key = f.store.register("s1", "personal")
+        f.store.setAppInForeground(true)
+        val pending = kotlinx.coroutines.CompletableDeferred<Map<String, Boolean>>()
+        coEvery { f.chat.projectRuns("personal", null, any()) } coAnswers { pending.await() }
+        f.store.setVisible(key, true)
+        runCurrent()
+        f.clock.now += 1000
+        f.events.emit(event("session.info", "s1", running = false))
+        runCurrent()
+        pending.complete(mapOf("s1" to true))
+        runCurrent()
+        assertTrue(f.store.runtimes.value.getValue(key).chat.remoteRunning)
+    }
+
+    @Test fun closingAndSendingFenceAnInflightLease() = runTest {
+        val f = fixture()
+        val key = f.store.register("s1", "personal")
+        f.store.setAppInForeground(true)
+        val pending = kotlinx.coroutines.CompletableDeferred<Map<String, Boolean>>()
+        coEvery { f.chat.projectRuns("personal", null, any()) } coAnswers { pending.await() }
+        f.store.setVisible(key, true)
+        runCurrent()
+        f.store.setVisible(key, false)
+        f.store.beginPrompt(key, "new")
+        pending.complete(mapOf("s1" to true))
+        runCurrent()
+        assertFalse(f.store.runtimes.value.getValue(key).chat.remoteRunning)
+        assertEquals(SessionRunPhase.SUBMITTING, f.store.runtimes.value.getValue(key).phase)
+    }
+
+    @Test fun recheckRetiresLeaseWithoutAnUnreadVerdict() = runTest {
+        val f = fixture()
+        val key = f.store.register("s1", "personal")
+        f.store.setAppInForeground(true)
+        coEvery { f.chat.projectRuns("personal", null, any()) } returnsMany
+            listOf(mapOf("s1" to true), mapOf("s1" to false))
+        f.store.setVisible(key, true)
+        runCurrent()
+        assertTrue(f.store.runtimes.value.getValue(key).chat.remoteRunning)
+        f.store.checkVisibleRun(key)
+        runCurrent()
+        assertFalse(f.store.runtimes.value.getValue(key).chat.remoteRunning)
+        assertEquals(SessionRunPhase.IDLE, f.store.runtimes.value.getValue(key).phase)
+    }
+
     @Test fun aVisibleIdleChatLearnsAboutAPcRunOnTheNextStatusTick() = runTest {
         val f = fixture(watchdog = true)
         val key = f.store.register("s1", "personal")

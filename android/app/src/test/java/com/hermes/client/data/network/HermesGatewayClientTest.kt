@@ -253,6 +253,45 @@ class HermesGatewayClientTest {
         }
     }
 
+    @Test fun pagedStatusUsesOnlyAdvertisedSocketAndBoundedParameters() = runTest {
+        serverRule.server.enqueue(MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(GATEWAY_READY_FRAME)
+            }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val req = json.parseToJsonElement(text).jsonObject
+                val id = req["id"]
+                val reply = when (req["method"]!!.jsonPrimitive.content) {
+                    "client.capabilities" -> """{"project_sessions_paging":true}"""
+                    "projects.tree" -> {
+                        if (req["params"]!!.jsonObject["profile"]!!.jsonPrimitive.content == "slow") return
+                        req["params"].toString()
+                    }
+                    else -> "{}"
+                }
+                webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":$reply}""")
+            }
+        }).build())
+        val (client, http) = makeClientAndHttp(serverRule.server)
+        try {
+            client.connect()
+            withContext(Dispatchers.Default) {
+                client.call("ping", buildJsonObject {})
+                val gen = client.connectionGeneration
+                assertEquals(null, client.projectRunSnapshot("p", null, gen - 1))
+                val params = client.projectRunSnapshot("p", null, gen)!!.jsonObject
+                assertEquals(json.parseToJsonElement("""{"profile":"p","per_project_limit":1,"session_limit":500}"""), params)
+                assertEquals(null, kotlinx.coroutines.withTimeoutOrNull(250L) {
+                    client.projectRunSnapshot("slow", null, gen)
+                })
+                assertEquals(gen, client.connectionGeneration)
+                client.call("ping", buildJsonObject {})
+            }
+        } finally {
+            tearDownClient(client, http)
+        }
+    }
+
     @Test fun call_resolves_with_matching_reply() = runTest {
         // Server sends gateway.ready on open, then echoes a result for whatever id the client sent.
         serverRule.server.enqueue(

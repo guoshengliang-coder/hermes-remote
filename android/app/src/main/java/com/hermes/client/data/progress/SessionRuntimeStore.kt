@@ -58,6 +58,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineStart
 import java.util.concurrent.ConcurrentHashMap
 
@@ -173,6 +174,7 @@ internal fun SessionRuntime.normalized(): SessionRuntime {
     }
     return copy(
         chat = chat.copy(
+            remoteRunning = !active && chat.remoteRunning,
             isGenerating = active,
             runStartedAt = if (active) runStartedAt else null,
             messages = messages,
@@ -357,6 +359,11 @@ class SessionRuntimeStore(
 
     /** Wall clock for gates that expire by quiet time; injectable so tests can age a runtime. */
     internal var nowProvider: () -> Long = { System.currentTimeMillis() }
+    private data class RunScope(val login: String?, val device: String?, val profile: String, val generation: Int)
+    private val visibleChecks = ConcurrentHashMap<SessionRuntimeKey, Job>()
+    private val projectReads = ConcurrentHashMap<RunScope, kotlinx.coroutines.Deferred<Map<String, Boolean>>>()
+
+    private val hintExpiry = ConcurrentHashMap<SessionRuntimeKey, Job>()
     private val visible = ConcurrentHashMap.newKeySet<SessionRuntimeKey>()
     private val _visibleSessions = MutableStateFlow<Set<SessionRuntimeKey>>(emptySet())
     /** Sessions whose chat screen is currently composed (regardless of app foreground state). */
@@ -397,6 +404,19 @@ class SessionRuntimeStore(
      */
     val restoredKeys: StateFlow<Set<SessionRuntimeKey>> = _restoredKeys.asStateFlow()
 
+    // Hilt creates this store before encrypted account storage can be opened.
+    private val loginObserver by lazy {
+        accountSessions?.let { manager ->
+            var login = manager.session.value?.modelSyncGeneration
+            appScope.launch(start = CoroutineStart.LAZY) {
+                manager.session.map { it?.modelSyncGeneration }.distinctUntilChanged().collect {
+                    if (it != login) invalidateVisibleChecks()
+                    login = it
+                }
+            }
+        }
+    }
+
     init {
         phaseStore?.let { store -> appScope.launch { seedAndPersist(store) } }
         readStore?.let { store ->
@@ -428,6 +448,8 @@ class SessionRuntimeStore(
             var previous: ConnectionState? = null
             chatRepository.connectionState.collect { current ->
                 connected = current is ConnectionState.Connected
+                if (!connected) invalidateVisibleChecks()
+                else visible.forEach { checkVisibleRun(it) }
                 // Check the claims restored from disk as soon as there is a transport to ask over.
                 // The probe fired right after the seed is usually a no-op — on a cold start the
                 // socket is not up yet — and resumeRunningSessions() below only covers RECONNECTING,
@@ -799,15 +821,113 @@ class SessionRuntimeStore(
         return aliases[id] ?: _runtimes.value.keys.firstOrNull { it.sessionId == id }
     }
 
+    private fun invalidateVisibleChecks() {
+        visibleChecks.values.forEach { it.cancel() }
+        visibleChecks.clear()
+        projectReads.values.forEach { it.cancel() }
+        projectReads.clear()
+        _runtimes.update { map ->
+            map.mapValues { (_, r) ->
+                if (r.chat.remoteRunning) r.copy(chat = r.chat.copy(remoteRunning = false)) else r
+            }
+        }
+    }
+
+    private suspend fun projectFlags(scope: RunScope): Map<String, Boolean> {
+        val read = appScope.async(start = CoroutineStart.LAZY) {
+            try {
+                withTimeoutOrNull(5_000L) {
+                    chatRepository.projectRuns(scope.profile, scope.device, scope.generation)
+                }.orEmpty()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyMap()
+            }
+        }
+        val existing = projectReads.putIfAbsent(scope, read)
+        if (existing != null) {
+            read.cancel()
+            return existing.await()
+        }
+        read.invokeOnCompletion { projectReads.remove(scope, read) }
+        return read.await()
+    }
+
+    // Opening a chat must not wait for the minute tick. Unlike probe(), this
+    // path must never fall back to attaching to the session on a failed read.
+    private fun refreshProjectHint(key: SessionRuntimeKey) = checkVisibleRun(key, snapshotRead = true)
+
+    internal fun checkVisibleRun(key: SessionRuntimeKey, snapshotRead: Boolean = false) {
+        if (!connected || !isWatched(key) || !isCurrentDeviceRoute(key)) return
+        val before = _runtimes.value[key] ?: return
+        if (before.phase.isActive || (accountSessions != null && accountSessions.session.value == null)) return
+        loginObserver?.start()
+        val scope = RunScope(accountSessions?.session?.value?.modelSyncGeneration,
+            key.deviceId, key.profile ?: DEFAULT_PROFILE, chatRepository.connectionGeneration)
+        lateinit var job: Job
+        fun current(): Boolean = visibleChecks[key] === job && job.isActive && connected && isWatched(key) &&
+            isCurrentDeviceRoute(key) && chatRepository.connectionGeneration == scope.generation &&
+            accountSessions?.session?.value?.modelSyncGeneration == scope.login
+        // A resume can restate idle while a lease read is in flight. This changes
+        // lastEventAt, but neither starts nor ends the cross-process turn.
+        fun unchanged(r: SessionRuntime) = r.phase == before.phase &&
+            r.lastTerminalAt == before.lastTerminalAt && r.occurredAt == before.occurredAt
+        job = appScope.launch(start = CoroutineStart.LAZY) {
+            val status = if (snapshotRead) null else withTimeoutOrNull(5_000L) { readActiveStatus(key) }
+            if (!current() || _runtimes.value[key]?.let(::unchanged) != true) return@launch
+            if ((status == ActiveSessionStatus.WORKING || status == ActiveSessionStatus.WAITING) &&
+                _runtimes.value[key]?.lastEventAt == before.lastEventAt
+            ) {
+                applyActiveStatus(key, status) { current() && unchanged(it) && it.lastEventAt == before.lastEventAt }
+                return@launch
+            }
+            val running = projectFlags(scope)[key.sessionId] ?: return@launch
+            _runtimes.update { map ->
+                val r = map[key] ?: return@update map
+                if (!current() || !unchanged(r)) map
+                else map + (key to r.copy(chat = r.chat.copy(remoteRunning = running)))
+            }
+            if (!current()) return@launch
+            if (!running && before.chat.remoteRunning) requestReuseReconcile(key)
+            if (running) expireRemoteHint(key)
+        }
+        if (visibleChecks.putIfAbsent(key, job) == null) {
+            job.invokeOnCompletion { visibleChecks.remove(key, job) }
+            job.start()
+        } else job.cancel()
+    }
+
+    private fun expireRemoteHint(key: SessionRuntimeKey) {
+        val timer = appScope.launch(start = CoroutineStart.LAZY) {
+            delay(WATCHDOG_TICK_MS + 15_000L)
+            _runtimes.update { map ->
+                val r = map[key] ?: return@update map
+                if (r.chat.remoteRunning) map + (key to r.copy(chat = r.chat.copy(remoteRunning = false))) else map
+            }
+        }
+        hintExpiry.put(key, timer)?.cancel()
+        timer.invokeOnCompletion { hintExpiry.remove(key, timer) }
+        timer.start()
+    }
+
     fun setVisible(key: SessionRuntimeKey, value: Boolean) {
         if (value) {
-            visible += key
+            val opened = visible.add(key)
             // Visibility is the read receipt. It must not depend on REST history succeeding: the
             // transcript may fail to refresh while the user is nevertheless looking at this
             // conversation (HG-80). Future completions become unread after setVisible(false).
             markRead(key)
+            if (opened) checkVisibleRun(key)
         } else {
             visible -= key
+            visibleChecks.remove(key)?.cancel()
+            val profile = key.profile ?: DEFAULT_PROFILE
+            if (visible.none { it.deviceId == key.deviceId && (it.profile ?: DEFAULT_PROFILE) == profile }) {
+                projectReads.forEach { (scope, read) ->
+                    if (scope.device == key.deviceId && scope.profile == profile) read.cancel()
+                }
+            }
         }
         _visibleSessions.value = visible.toSet()
         if (value && appInForeground) scheduleWatchdog()
@@ -819,6 +939,7 @@ class SessionRuntimeStore(
      */
     fun setAppInForeground(foreground: Boolean) {
         appInForeground = foreground
+        if (!foreground) invalidateVisibleChecks()
         if (foreground) visible.toList().forEach { key ->
             if (_runtimes.value[key]?.phase?.isTerminalVerdict == true) markRead(key)
         }
@@ -827,7 +948,10 @@ class SessionRuntimeStore(
         if (foreground) {
             probeActiveRuntimes(reason = "foreground", staleOnly = false)
             visible.filter { _runtimes.value[it]?.phase?.isActive != true }
-                .forEach { key -> appScope.launch { probe(key, includeIdle = true) } }
+                .forEach { key -> appScope.launch {
+                    probe(key, includeIdle = true)
+                    refreshProjectHint(key)
+                } }
             scheduleWatchdog()
         }
     }
@@ -916,6 +1040,7 @@ class SessionRuntimeStore(
         if (!connected) return ProbeResult.OFFLINE
         if (!isCurrentDeviceRoute(key)) return ProbeResult.OFFLINE
         val now = clock()
+        if (!force && !believedActive && visibleChecks[key]?.isActive == true) return ProbeResult.RATE_LIMITED
         if (!force && now - (lastProbeAt[key] ?: 0L) < PROBE_MIN_INTERVAL_MS) return ProbeResult.RATE_LIMITED
         lastProbeAt[key] = now
         // Desktop and the Connector observer read this same in-memory snapshot. It reports both
@@ -1009,12 +1134,17 @@ class SessionRuntimeStore(
         }
     }
 
-    private fun applyActiveStatus(key: SessionRuntimeKey, status: ActiveSessionStatus) {
+    private fun applyActiveStatus(
+        key: SessionRuntimeKey,
+        status: ActiveSessionStatus,
+        accept: (SessionRuntime) -> Boolean = { true },
+    ) {
         val wasActive = _runtimes.value[key]?.phase?.isActive == true
         if (status == ActiveSessionStatus.IDLE && wasActive) observedTerminalFence.add(key)
         else if (status != ActiveSessionStatus.IDLE) observedTerminalFence.remove(key)
         val now = clock()
         updateRuntime(key, cause = "active_list:${status.name.lowercase()}") { runtime ->
+            if (!accept(runtime)) return@updateRuntime runtime
             val nextPhase = when (status) {
                 ActiveSessionStatus.WORKING -> when (runtime.phase) {
                     SessionRunPhase.SUBMITTING, SessionRunPhase.THINKING,
@@ -1168,7 +1298,10 @@ class SessionRuntimeStore(
             if (!appInForeground) return@launch
             probeActiveRuntimes(reason = "watchdog", staleOnly = true)
             visible.filter { _runtimes.value[it]?.phase?.isActive != true }
-                .forEach { key -> launch { probe(key, includeIdle = true) } }
+                .forEach { key -> launch {
+                    probe(key, includeIdle = true)
+                    refreshProjectHint(key)
+                } }
             if (_runtimes.value.values.any { it.phase.isActive } || visible.isNotEmpty()) scheduleWatchdog()
         }
     }
@@ -1976,7 +2109,11 @@ class SessionRuntimeStore(
         if (cause !in UNCONFIRMED_CAUSES && key in _restoredKeys.value) _restoredKeys.update { it - key }
         val before = if (DebugLog.isEnabled()) _runtimes.value[key] else null
         _runtimes.update { map ->
-            map + (key to transform(map[key] ?: SessionRuntime(key)).normalized())
+            val next = transform(map[key] ?: SessionRuntime(key)).normalized()
+            val terminal = cause == "lifecycle:run.completed" || cause == "lifecycle:run.unknown" ||
+                cause == "lifecycle:run.interrupted" || cause == "event:message.complete" || cause == "event:error"
+            map + (key to if (terminal && next.chat.remoteRunning)
+                next.copy(chat = next.chat.copy(remoteRunning = false)) else next)
         }
         val after = _runtimes.value[key]
         if (after?.phase?.isActive == true) scheduleWatchdog()
