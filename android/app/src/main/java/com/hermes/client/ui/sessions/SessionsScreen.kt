@@ -889,7 +889,7 @@ internal fun SessionRow(
             },
             onRefresh = onRefreshMutation,
         ) {
-            Text(localized(language, "“${session.title}”将被永久删除。", "\"${session.title}\" will be permanently deleted."))
+            Text(localized(language, "“${session.title}”将被永久删除。已分享的网页仍可访问，可在设置的「我的分享」中撤销。", "\"${session.title}\" will be permanently deleted. Links remain available until revoked in Settings → My shares."))
         }
     }
 }

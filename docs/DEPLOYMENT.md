@@ -3379,3 +3379,8 @@ neither exclusion's state was changed. Publication receipt SHA-256:
 `98b64e0e49badc7af24d3ca815c360627b3b1c432701045470bf358abc00da95`.
 The receipt is retained in the repository Git common directory as
 `hg257-publication-receipt-ddc8a903.json`. This records publication and handover, not acceptance.
+
+### HG-292 · Transcript links (source only, default off)
+
+See [activation on go.mrlgs.net/s/, shared website TLS, persistent volume, rollback and retention gates](TRANSCRIPT_LINKS.md).
+The optional templates are separate from the live edge configuration. No deployment is implied.

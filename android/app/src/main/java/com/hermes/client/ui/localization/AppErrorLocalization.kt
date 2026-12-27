@@ -122,6 +122,13 @@ fun AppError.localizedSummary(language: AppLanguage): String = when (code) {
             localized(language, "设备存储空间不足，无法下载更新。请清理空间后重试。", "There is not enough storage for the update. Free some space and retry.")
         AppErrorCode.FILE_READ_FAILED ->
             localized(language, "无法读取所选文件，请重新选择。", "Couldn't read the selected file. Choose it again.")
+        AppErrorCode.LINK_FAILED -> localized(language, "无法完成分享操作，请重试。", "Sharing failed. Please retry.")
+        AppErrorCode.LINK_HISTORY -> localized(language, "对话记录不完整，请刷新后重试。", "Incomplete history. Refresh and retry.")
+        AppErrorCode.LINK_IMAGE -> localized(language, "图片无法加载，请重试或关闭图片。", "Retry or exclude unavailable images.")
+        AppErrorCode.LINK_LIMIT -> localized(language, "分享容量不足，请减少图片或清理分享。", "Reduce images or remove old shares.")
+        AppErrorCode.LINK_DENIED -> localized(language, "分享不存在或无权访问。", "Share unavailable or access denied.")
+        AppErrorCode.LINK_CONTENT -> localized(language, "内容敏感或格式不支持，请检查后再分享。", "Review sensitive or unsupported content.")
+        AppErrorCode.LINK_OPEN -> localized(language, "无法打开，请复制链接。", "Unable to open. Copy the link instead.")
         AppErrorCode.TRANSCRIPT_FILE_FAILED ->
             localized(language, "无法生成对话文件，请重试。", "Couldn't create the transcript file. Retry.")
         AppErrorCode.ARTIFACT_FORBIDDEN ->

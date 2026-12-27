@@ -261,6 +261,13 @@ class ChatMediaRepository @Inject constructor(
      * cell belongs to nobody — the same GitHub mark appears under every profile — so it is keyed by
      * URL alone and shared.
      */
+    internal fun cachedShareImage(url: String, profile: String, inline: Boolean): File? {
+        if (!url.startsWith("https://")) return null
+        if (inline) return cachedInlineImage(url)
+        val key = sha256("$profile\n$url")
+        return directory.listFiles()?.firstOrNull { it.name.startsWith(key) && it.isFile && it.length() > 0L }
+    }
+
     fun cachedInlineImage(url: String): File? {
         if (!url.startsWith("https://")) return null
         val key = inlineCacheKey(url)

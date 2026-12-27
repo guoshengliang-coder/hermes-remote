@@ -31,6 +31,12 @@ fun SettingsScreen(
     val language = LocalAppLanguage.current
     val outputHaptics by vm.outputHaptics.state.collectAsStateWithLifecycle()
     val workspace by vm.workspace.choices.state.collectAsStateWithLifecycle()
+    val links: com.hermes.client.ui.chat.TranscriptLinksViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel()
+    val login by links.account.collectAsStateWithLifecycle()
+    val supported by androidx.compose.runtime.produceState(false, login?.modelSyncGeneration) {
+        value = links.available(null)
+    }
+    com.hermes.client.ui.chat.TranscriptLinkDialog(links)
     Scaffold(
         topBar = {
             com.hermes.client.ui.components.HermesTopBar(
@@ -41,6 +47,10 @@ fun SettingsScreen(
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())) {
             Entry(localized(language, "Hermes GO 账号", "Hermes GO account"), localized(language, "邮箱登录与这台手机的会话", "Email sign-in and this phone's session")) { onNavigate("settings_account") }
+            if (supported) {
+                HorizontalDivider()
+                Entry(localized(language, "我的分享", "My shares"), localized(language, "查看和撤销网页链接", "View and revoke conversation links")) { links.list() }
+            }
             HorizontalDivider()
             Entry(localized(language, "语言", "Language"), localized(language, "跟随系统、简体中文或 English", "Follow the system, Simplified Chinese or English")) { onNavigate("settings_language") }
             HorizontalDivider()

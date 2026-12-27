@@ -598,3 +598,14 @@ No error IDs, wire payloads or Android/Web/Cloud behavior change.
 
 These are Android-local codes; no Gateway, Connector, Desktop or Web contract changes. Diagnostics
 contain only a fixed operation stage and exception class, never note text, paths or account identifiers.
+
+### HG-292 · Online transcript links
+| Code | Condition | 中文 | English | Retry |
+|---|---|---|---|---|
+| HR-SNAPSHOT-001 | Preparation, transport or storage failure | 无法完成分享操作，请重试。 | Sharing failed. Please retry. | Yes |
+| HR-SNAPSHOT-002 | Missing history | 对话记录不完整，请刷新后重试。 | Incomplete history. Refresh and retry. | Yes |
+| HR-SNAPSHOT-003 | Missing image | 图片无法加载，请重试或关闭图片。 | Retry or exclude unavailable images. | Yes |
+| HR-SNAPSHOT-004 | Capacity | 分享容量不足，请减少图片或清理分享。 | Reduce images or remove old shares. | No |
+| HR-SNAPSHOT-005 | Missing, revoked or unauthorized | 分享不存在或无权访问。 | Share unavailable or access denied. | No |
+| HR-SNAPSHOT-006 | Invalid or sensitive content | 内容敏感或格式不支持，请检查后再分享。 | Review sensitive or unsupported content. | No |
+| HR-SNAPSHOT-007 | System handoff | 无法打开，请复制链接。 | Unable to open. Copy the link instead. | No |

@@ -23,6 +23,18 @@ class ChatMediaRepositoryTest {
         return ChatMediaRepository(context, mockk<HermesRestApi>())
     }
 
+    @Test fun publicShareUsesTheSameProfileOrInlineCacheWithoutNetwork() {
+        val repo = repository()
+        val url = "https://example.org/p.jpg"
+        for (key in listOf("owner", "inline")) {
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest("$key\n$url".toByteArray())
+                .joinToString("") { "%02x".format(it) }
+            val file = File(temporaryFolder.root, "chat-images/$hash.jpg").apply { writeText("stub") }
+            assertEquals(file, repo.cachedShareImage(url, "owner", key == "inline"))
+            assertEquals(null, repo.cachedShareImage(url, "other", false))
+        }
+    }
+
     @Test fun generated_image_keeps_original_chinese_filename_and_format() {
         val image = ChatImage(
             id = "image-1",

@@ -1,0 +1,39 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from "vitest";
+import { sharePage } from "./sharePage";
+
+const path = "/s/" + "e".repeat(64) + "." + "x".repeat(32);
+const setup = () => {
+  document.body.innerHTML = '<h1></h1><div id="count"></div><section></section><footer><p></p><button></button></footer><dialog><img></dialog>';
+};
+const row = {role:"assistant", text:"**test** <script>attack()</script> ![](https://example.org/x)", images:[0]};
+const page = (n:number) => Response.json({title:"<img onerror=attack()>",count:51,pages:2,messages:Array(n).fill(row)});
+
+describe("public transcript", () => {
+  it("renders sanitized pages in sequence, retries same offset, clears after revocation", async () => {
+    setup();
+    const fetcher = vi.fn().mockResolvedValueOnce(page(50)).mockResolvedValueOnce(new Response("",{status:503}))
+      .mockResolvedValueOnce(page(1)).mockResolvedValueOnce(new Response("",{status:404}));
+    const reader = sharePage(document, path, fetcher);
+    await reader.load();
+    expect(document.querySelectorAll("article")).toHaveLength(50);
+    expect(document.querySelector("script,h1 img,img[src^='https:']")).toBeNull();
+    expect(document.querySelector("article img")!.getAttribute("src")).toContain("/i0");
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({credentials:"omit",cache:"no-store"});
+    await reader.load();
+    expect(document.body.textContent).toContain("HR-SNAPSHOT-001");
+    await reader.load();
+    expect(fetcher.mock.calls[1]?.[0]).toBe(fetcher.mock.calls[2]?.[0]);
+    expect(document.querySelectorAll("article")).toHaveLength(51);
+    reader.clear();
+    await reader.load();
+    expect(document.querySelector("article")).toBeNull();
+    expect(document.body.textContent).toContain("HR-SNAPSHOT-005");
+  });
+  it("never fetches an unrecognized path", async () => {
+    setup();
+    const fetcher = vi.fn();
+    await sharePage(document,"/s/invalid",fetcher).load();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+});

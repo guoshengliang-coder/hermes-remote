@@ -2462,3 +2462,24 @@ Compare with unconditional reads. No extra preflight or conditional headers on e
 mutations, older pages or browser routes. Verify malformed tags are dropped, device access
 revocation still returns the original error, and 200 fallback keeps working without ETags.
 Record only endpoint category, timings, status, counts and bytes. Never record validators or content.
+
+## HG-292 · Online transcript sharing (physical and staging checks pending)
+
+Follow [the snapshot runbook](TRANSCRIPT_LINKS.md) using disposable accounts and synthetic data.
+Verify the shared go.mrlgs.net host serves /, /download/ and invitation flows unchanged.
+Check /s/{id}.{nonce} loads its assets and public reads without sending website cookies upstream.
+Malformed links must return 404 without reaching the website. Verify no account API is exposed.
+Check an old Gateway and guest Mac have no new publication entry. On an owner's Android app test
+a 500+ row conversation including compaction, image, table, code, credentials, reasoning and tool
+results. Confirm safe preview, image exclusion and retry after a missing page. Verify one system
+chooser on publish, rotate, background, cancel and resend from Settings without duplicate links.
+Test original text, file and image sharing. In Android and iPhone WeChat open the URL with the
+source devices offline, scroll to the last row, enlarge images and test reconnect. Confirm later
+messages do not appear. Delete the source chat and check the warning. Revoke, then reload the
+page and request the original image. Both must fail. Repeat after account deletion, slot change
+and backup restore. Check that edge logs never contain the URL or body. Test concurrent creates,
+capacity refusal, clock changes, failed writes and network loss with the production-like proxy.
+
+For local layout QA after building Gateway and Web run
+`node web/scripts/check-transcript-links.mjs <playwright-index.mjs> <output-directory>`
+from the repository root with Chrome installed. Requests are intercepted locally.

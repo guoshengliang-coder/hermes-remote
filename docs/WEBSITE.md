@@ -4,6 +4,9 @@ HG-200 adds `website/`, an independent Node 22 service for **https://go.mrlgs.ne
 verification do not authorize DNS changes, TLS provisioning or a production restart. The existing
 Web App stays at **https://mrlgs.net/app/** and existing release services remain unchanged.
 
+Optional [conversation snapshots](TRANSCRIPT_LINKS.md) reuse the website TLS server at `/s/`.
+Keep the reader include when updating an enabled site. The website process never serves snapshots.
+
 ## Product contract
 
 - Chinese first, English error copy prepared centrally; a full English site is deferred.

@@ -2,8 +2,11 @@ package com.hermes.client.data.repository
 
 import com.hermes.client.data.network.HermesRestApi
 import com.hermes.client.data.network.MessageDto
+import com.hermes.client.data.network.MessageOrder
 import com.hermes.client.domain.Role
 import io.mockk.mockk
+import io.mockk.every
+import io.mockk.coEvery
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -18,6 +21,23 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SessionRepositoryHistoryTest {
+    @Test fun linkRechecksEveryPageAndRejectsChangedBoundaries() = runTest {
+        val rest = mockk<HermesRestApi>()
+        val rows = (1..503).map { MessageDto(id = it, role = "user", content = "Question $it") }
+        coEvery { rest.messagesRaw("s", "profile", "mac", 100, any(), MessageOrder.OLDEST, true) } answers { arg<Int>(4).toString() }
+        coEvery { rest.messagesRaw("s", "profile", "mac", 100, 0, MessageOrder.LATEST, true) } returns "tail"
+        every { rest.parseMessages("tail") } returns rows.takeLast(100)
+        for (offset in 0..400 step 100) every { rest.parseMessages(offset.toString()) } returns rows.drop(offset).take(100)
+        every { rest.parseMessages("500") } returns rows.drop(500)
+        val repository = SessionRepository(rest, this)
+        val all = repository.linkHistory("s", "profile", "mac")
+        assertEquals(rows.map { it.content }, all.map { it.text })
+        every { rest.parseMessages("500") } returnsMany listOf(rows.drop(500), rows.drop(501))
+        assertTrue(runCatching { repository.linkHistory("s", "profile", "mac") }.isFailure)
+        every { rest.parseMessages("500") } returns rows.drop(499)
+        assertTrue(runCatching { repository.linkHistory("s", "profile", "mac") }.isFailure)
+    }
+
     private fun calls(json: String): JsonElement = Json.parseToJsonElement(json)
 
     @Test fun historyJoinsToolResultRowsOntoTheAssistantTurn() = runTest {

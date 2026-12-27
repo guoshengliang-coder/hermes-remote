@@ -21,6 +21,9 @@ server {
         default_type "text/plain; charset=utf-8";
         return 503 "HR-SITE-006 官网暂时无法处理请求，请稍后再试。 The website couldn't process this request. Please try again later. https://go.mrlgs.net/download/";
     }
+    # Optional HG-292 reader. Install the http-level zones and snippets first
+    # as described in docs/TRANSCRIPT_LINKS.md. Keep the website fallback below.
+    # include /etc/nginx/snippets/transcript-links.conf;
     location / {
         proxy_pass http://127.0.0.1:4174;
         proxy_set_header Host go.mrlgs.net;

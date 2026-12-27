@@ -1,0 +1,260 @@
+package com.hermes.client.ui.chat
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.hermes.client.data.auth.AccountSessionManager
+import com.hermes.client.data.error.AppError
+import com.hermes.client.data.error.AppErrorCode
+import com.hermes.client.data.error.redactSecrets
+import com.hermes.client.data.network.*
+import com.hermes.client.data.repository.SessionRepository
+import com.hermes.client.domain.*
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
+import javax.inject.Inject
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
+
+private val secrets = Regex(
+    """(?i)\b(?:bearer|basic)\s+[\w.+/=-]{8,}|\bsk-[\w-]{12,}|\b(?:password|api[_-]?key|token|secret)\s*[:=]\s*["']?[^\s,;]+|(?:file://|/Users/|/home/)[^\s]+|https?://(?:localhost|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)[^\s]*""",
+)
+private val privateBlock = Regex("""(?is)-----BEGIN [^\n]*PRIVATE KEY-----.*?(?:-----END [^\n]*PRIVATE KEY-----|$)|<think>.*?(?:</think>|$)""")
+private val quotedSecret = Regex("""(?i)["']?(?:[\w.-]{0,64}token|authorization|cookie|password|api[_-]?key|secret|密码|密钥)["']?\s*[:=]\s*(?:"[^"\n]*"|'[^'\n]*'|[^\n]+)""")
+private val embeddedCredentials = Regex("""(?i)https?://[^/\s]+@[^\s]+|\b(?:gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{10,}""")
+internal fun publicText(text: String): String {
+    val body = privateBlock.replace(text, "[…]")
+    val filtered = embeddedCredentials.replace(quotedSecret.replace(body, "[…]"), "[…]")
+    return redactSecrets(secrets.replace(filtered, "[…]"))
+}
+
+@Serializable
+internal data class PublicTurn(val role: String, val text: String, val images: List<String>)
+
+internal fun publicTurn(raw: ChatMessage): ChatMessage? {
+    if (raw.role == Role.SYSTEM || raw.delivery != DeliveryState.SENT || raw.isStreaming || raw.isError ||
+        raw.interrupted || isHiddenTimelineMessage(raw) || timelineNoteFor(raw) != null) return null
+    val m = raw.organizedForDisplay()
+    val body = if (m.role == Role.USER) withoutAttachmentScaffolding(
+        withoutCompressionScaffolding(withoutAttachedContextScaffolding(m.text)),
+    ) else m.text
+    val files = m.files.filter { m.deliveredFileIds?.contains(it.id) != false }
+    val inline = markdownAttachmentSpans(body).filter {
+        it.isImage && it.context != MarkdownSpanContext.CODE && it.destination.startsWith("https://")
+    }
+    val pictures = m.images.filter { m.deliveredImageIds?.contains(it.id) != false } +
+        inline.mapIndexed { i, span -> ChatImage("inline-$i", sourceUrl = span.destination) }
+    return m.copy(
+        text = publicText(body.rewriteSpans(inline) { it.label }), tools = emptyList(), thinking = "", thinkingParts = emptyList(), thinkingSource = null,
+        images = pictures.distinctBy { it.sourceUrl ?: it.id }, files = files,
+    ).takeIf { it.text.isNotBlank() || it.images.isNotEmpty() || it.files.isNotEmpty() }
+}
+
+internal data class LinkDraft(
+    val title: String, val device: String, val messages: List<PublicTurn>,
+    val operation: String = UUID.randomUUID().toString(),
+) {
+    fun withoutImages(label: String) = LinkDraft(title, device, messages.map { turn ->
+        if (turn.images.isEmpty()) turn else turn.copy(
+            text = (listOf(turn.text).filter { it.isNotBlank() } + List(turn.images.size) { label }).joinToString("\n\n"),
+            images = emptyList(),
+        )
+    })
+
+    fun payload() = buildJsonObject {
+        put("deviceId", device)
+        put("title", title)
+        put("messages", Json.encodeToJsonElement(messages))
+    }
+}
+
+internal data class LinkState(
+    val visible: Boolean = false, val busy: Boolean = false,
+    val draft: LinkDraft? = null, val records: List<TranscriptLinkDto>? = null,
+    val includeImages: Boolean = true,
+    val send: String? = null, val error: AppError? = null,
+)
+
+internal fun linkError(code: AppErrorCode) = AppError(code, retryable = code in setOf(
+    AppErrorCode.LINK_FAILED, AppErrorCode.LINK_HISTORY, AppErrorCode.LINK_IMAGE,
+))
+
+internal fun encodePicture(file: File): String {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, options)
+    require(options.outWidth in 1..32768 && options.outHeight in 1..32768)
+    options.inJustDecodeBounds = false
+    while (maxOf(options.outWidth, options.outHeight) > 2048 * options.inSampleSize.coerceAtLeast(1)) {
+        options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+    }
+    val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path, options))
+    return try {
+        val output = ByteArrayOutputStream()
+        check(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, output))
+        require(output.size() <= 3 * 1024 * 1024)
+        Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+    } finally { bitmap.recycle() }
+}
+
+@HiltViewModel
+internal class TranscriptLinksViewModel @Inject constructor(
+    private val manager: AccountSessionManager,
+    private val api: AccountApi,
+    private val sessions: SessionRepository,
+    private val rest: HermesRestApi,
+    private val media: com.hermes.client.data.repository.ChatMediaRepository,
+    @param:ApplicationContext private val context: Context,
+) : ViewModel() {
+    val account = manager.session
+    private val current = MutableStateFlow(LinkState())
+    val state = current.asStateFlow()
+    private var job: Job? = null
+    private var login: String? = null
+    private var origin: String? = null
+
+    fun close() {
+        job?.cancel()
+        current.value = LinkState()
+    }
+
+    fun matchesLogin() = login?.let(manager::isRequestLoginCurrent) == true
+
+    fun consumed() { current.value = current.value.copy(send = null) }
+
+    suspend fun available(device: String?): Boolean {
+        val a = account.value ?: return false
+        return try {
+            val origin = api.capabilities(a.baseUrl).transcriptLinks ?: return false
+            if (!origin.matches(Regex("https://[a-z0-9.-]+"))) return false
+            if (device != null) {
+                val token = manager.accessToken(a.modelSyncGeneration) ?: return false
+                if (api.devices(a.baseUrl, token).items.none { it.deviceId == device && it.access == "owner" }) return false
+            }
+            if (!manager.isRequestLoginCurrent(a.modelSyncGeneration)) return false
+            this.origin = origin
+            true
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+    }
+
+    private fun runAction(fallback: AppErrorCode, block: suspend (String, String) -> LinkState) {
+        if (current.value.busy) return
+        val a = account.value ?: return
+        if (current.value.visible && login != a.modelSyncGeneration) return close()
+        login = a.modelSyncGeneration
+        current.value = current.value.copy(visible = true, busy = true, error = null, send = null)
+        job = viewModelScope.launch {
+            try {
+                val token = requireNotNull(manager.accessToken(a.modelSyncGeneration))
+                val result = withContext(Dispatchers.IO) { block(a.baseUrl, token) }
+                current.value = if (manager.isRequestLoginCurrent(a.modelSyncGeneration)) result else LinkState()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                ensureActive()
+                val code = when (e) {
+                    is PreparationError -> e.code
+                    is AccountApiException -> AppErrorCode.entries.firstOrNull {
+                        it.value.startsWith("HR-SNAPSHOT-") && it.value == e.errorCode
+                    } ?: fallback
+                    else -> fallback
+                }
+                current.value = current.value.copy(busy = false, error = linkError(code))
+            }
+        }
+    }
+
+    private class PreparationError(val code: AppErrorCode) : Exception()
+
+    fun prepare(key: List<String>, title: String, include: Boolean, fileLabel: String, imageLabel: String,
+                stillCurrent: () -> Boolean) {
+        if (current.value.busy) return
+        val frozen = current.value.draft
+        if (!include && frozen != null) {
+            current.value = LinkState(visible = true, includeImages = false, draft = frozen.withoutImages(imageLabel))
+            return
+        }
+        current.value = LinkState(includeImages = include)
+        runAction(AppErrorCode.LINK_HISTORY) { _, _ ->
+            val device = key[2]
+            val generation = requireNotNull(login)
+            fun checkOwner() {
+                check(manager.isRequestLoginCurrent(generation) && account.value?.accountId == key[1] &&
+                    account.value?.baseUrl == key[0] && device.isNotBlank())
+            }
+            checkOwner()
+            val history = sessions.linkHistory(key[4], key[3].ifBlank { null }, device) {
+                throw PreparationError(AppErrorCode.LINK_LIMIT)
+            }
+            checkOwner()
+            var size = 0L
+            fun reserve(bytes: Long) {
+                size += bytes
+                if (size > 16L * 1024 * 1024) throw PreparationError(AppErrorCode.LINK_LIMIT)
+            }
+            val turns = history.mapNotNull { row ->
+                val m = publicTurn(row) ?: return@mapNotNull null
+                val images = if (include) m.images.map { image ->
+                    checkOwner()
+                    val temp = File.createTempFile("share-", ".img", context.noBackupFilesDir)
+                    val bytes = try {
+                        // Always use the originating device, never fetch arbitrary external URLs.
+                        val file = if (image.remotePath != null) {
+                            rest.downloadArtifact(image.remotePath, temp, 32L * 1024 * 1024, deviceId = device)
+                        } else if (image.sourceUrl != null) {
+                            requireNotNull(media.cachedShareImage(image.sourceUrl, key[3], image.id.startsWith("inline-")))
+                        } else media.requireLocalImage(image)
+                        encodePicture(file)
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { throw PreparationError(AppErrorCode.LINK_IMAGE) }
+                    finally { temp.delete() }
+                    reserve(bytes.length.toLong())
+                    bytes
+                } else emptyList()
+                val text = buildList {
+                    if (m.text.isNotBlank()) add(m.text)
+                    repeat(m.files.size) { add(fileLabel) }
+                    if (!include) repeat(m.images.size) { add(imageLabel) }
+                }.joinToString("\n\n")
+                reserve(text.toByteArray().size.toLong())
+                PublicTurn(if (m.role == Role.USER) "user" else "assistant", text, images)
+            }
+            checkOwner()
+            check(turns.isNotEmpty() && withContext(Dispatchers.Main) { stillCurrent() })
+            LinkState(visible = true, includeImages = include, draft = LinkDraft(publicText(title).take(300), device, turns))
+        }
+    }
+
+    private fun verified(record: TranscriptLinkDto): TranscriptLinkDto {
+        val host = requireNotNull(origin)
+        check(record.id.matches(Regex("[a-f0-9]{64}")))
+        val prefix = "$host/s/${record.id}."
+        check(record.url.startsWith(prefix) && record.url.removePrefix(prefix).matches(Regex("[A-Za-z0-9_-]{32}")))
+        return record
+    }
+
+    fun publish(draft: LinkDraft) {
+        if (current.value.draft !== draft) return
+        runAction(AppErrorCode.LINK_FAILED) { base, token ->
+            val result = verified(api.publishTranscript(base, token, draft.payload(), draft.operation))
+            check(result.count == draft.messages.size)
+            LinkState(visible = true, records = listOf(result), send = result.url)
+        }
+    }
+
+    fun list() = runAction(AppErrorCode.LINK_FAILED) { base, token ->
+        LinkState(visible = true, records = api.transcriptLinks(base, token).items.map(::verified))
+    }
+
+    fun revoke(id: String) = runAction(AppErrorCode.LINK_FAILED) { base, token ->
+        api.revokeTranscript(base, token, id)
+        LinkState(visible = true, records = api.transcriptLinks(base, token).items.map(::verified))
+    }
+}

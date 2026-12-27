@@ -3,6 +3,12 @@ package com.hermes.client.data.network
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class TranscriptLinkDto(val id: String, val url: String, val title: String, val count: Int, val created: Long)
+
+@Serializable
+data class TranscriptLinksDto(val items: List<TranscriptLinkDto>)
+
+@Serializable
 data class AccountCapabilitiesDto(
     val version: Int = 0,
     val accountAuth: AccountAuthCapabilityDto = AccountAuthCapabilityDto(),
@@ -10,6 +16,7 @@ data class AccountCapabilitiesDto(
     val legacy: AccountLegacyCapabilityDto = AccountLegacyCapabilityDto(),
     /** Absent when the Gateway has no push provider configured; the phone then never registers. */
     val push: AccountPushCapabilityDto? = null,
+    val transcriptLinks: String? = null,
 )
 
 @Serializable

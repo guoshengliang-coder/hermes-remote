@@ -1,3 +1,4 @@
+import { linkRequest, type TranscriptLinks } from "./transcript-links.js";
 import { AccountProfileSync, profileSyncErrors } from "./account-profile-sync.js";
 import { AccountModelSync, modelSyncErrors } from "./account-model-sync.js";
 import { WEB_DEVICE_FEATURES } from "./web-device-access.js";
@@ -106,6 +107,7 @@ export class AccountHttpController {
     private readonly enabled: boolean,
     private readonly service?: AccountService,
     private readonly options: {
+      links?: TranscriptLinks;
       profileSync?: AccountProfileSync;
       modelSync?: AccountModelSync;
       trustLoopbackProxy?: boolean;
@@ -137,7 +139,7 @@ export class AccountHttpController {
     const correlationId = randomUUID();
     try {
       if (url.pathname === "/v2/capabilities" && request.method === "GET") {
-        sendJson(response, 200, capabilities(
+        sendJson(response, 200, { ...capabilities(
           this.enabled,
           Boolean(this.options.controlEnabled),
           Boolean(this.options.emailOtpEnabled),
@@ -156,7 +158,7 @@ export class AccountHttpController {
           Boolean(this.options.voiceEnabled),
           Boolean(this.options.profileSync),
           Boolean(this.options.modelSync),
-        ), {
+        ), ...(this.options.links ? { transcriptLinks: this.options.links.origin } : {}) }, {
           "cache-control": "public, max-age=60",
         });
         return;
@@ -189,6 +191,16 @@ export class AccountHttpController {
         throw accountErrors.resourceNotFound();
       }
       if (!this.enabled || !this.service) throw accountErrors.featureDisabled();
+
+      if (this.options.links && /^\/v2\/(?:public|transcript)-links(?:\/|$)/.test(url.pathname)) {
+        return await linkRequest(this.options.links, request, response, url.pathname, async () => {
+          const principal = await this.service!.authenticate(firstHeader(request, "authorization"));
+          return {
+            owner: principal.account.id,
+            owns: async device => (await this.options.controlService!.getDevice(principal, device)).access === "owner",
+          };
+        });
+      }
 
       if (url.pathname.startsWith("/v2/account-data/models/") || url.pathname.startsWith("/v2/web/account-data/models/")) {
         const sync = this.options.modelSync;
