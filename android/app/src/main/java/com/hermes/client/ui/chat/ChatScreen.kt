@@ -1449,6 +1449,9 @@ fun ChatScreen(
                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                if (state.remoteRunning && !state.isGenerating) {
+                    RemoteRunLabel(language)
+                }
                 // HG-38: the chips all arrive at once when the last conversation is rendered, so
                 // this line is the only thing saying work is in flight. Sits above the chip row,
                 // where the chips it is promising will appear.
@@ -3124,4 +3127,13 @@ internal fun rememberDownloadOwner(
     var owner by remember(source, scope) { mutableStateOf<String?>(null) }
     LaunchedEffect(source, scope) { observe { owner = it } }
     return owner
+}
+
+@Composable
+internal fun RemoteRunLabel(language: com.hermes.client.ui.localization.AppLanguage) {
+    Text(
+        localized(language, "会话运行中", "Conversation running"),
+        color = com.hermes.client.ui.theme.statusColor(com.hermes.client.ui.theme.StatusTone.RUNNING),
+        style = MaterialTheme.typography.bodySmall,
+    )
 }

@@ -271,6 +271,9 @@ location ~ ^/v2/devices/[^/]+/api(?:/|$) {
     proxy_connect_timeout 5s;
     proxy_read_timeout 75s;
     proxy_send_timeout 75s;
+    # HG-290: keep response buffers in memory. Disk spill failures truncate
+    # a history body after the 200 has already reached the client.
+    proxy_max_temp_file_size 0;
     # HG-104: same JSON-only gzip as the edge /api/ location. Never list a streaming type here:
     # gzip buffers a chunked response until it ends.
     gzip_types application/json;

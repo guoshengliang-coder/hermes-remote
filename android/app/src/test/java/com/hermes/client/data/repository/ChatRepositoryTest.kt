@@ -65,6 +65,23 @@ class ChatRepositoryTest {
         assertThrows(IllegalArgumentException::class.java) { modelSwitchValue("openrouter", "opus --global") }
     }
 
+    @Test fun pagedProjectStatusRequiresExactUniqueIdentityAndBoolean() {
+        val reply = kotlinx.serialization.json.Json.parseToJsonElement("""
+          {"projects":[{"previewSessions":[
+            {"id":"active","profile":"p","is_active":true},
+            {"id":"wrong","profile":"other","is_active":true},
+            {"id":"string","profile":"p","is_active":"true"},
+            {"id":"duplicate","profile":"p","is_active":true}
+          ],"shelfSessions":[
+            {"id":"offpage","profile":"p","is_active":true},
+            {"id":"idle","profile":"p","is_active":false},
+            {"id":"duplicate","profile":"p","is_active":false}
+          ]}]}
+        """)
+        assertEquals(mapOf("active" to true, "offpage" to true, "idle" to false), projectRunFlags(reply, "p"))
+        assertTrue(projectRunFlags(buildJsonObject {}, "p").isEmpty())
+    }
+
     @Test fun activeList_parsesSharedGatewayStatusWithoutAttachingToSession() = runTest {
         val client = mockk<HermesGatewayClient>(relaxed = true)
         coEvery { client.call("session.active_list", any()) } returns buildJsonObject {

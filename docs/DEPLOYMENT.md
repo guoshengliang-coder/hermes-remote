@@ -1,5 +1,24 @@
 # MVP deployment
 
+## HG-290 device API response buffering (pending deployment)
+
+Only the generic device API location disables proxy response spill to disk. Memory buffers and JSON
+gzip remain enabled. A slow reader can now keep upstream requests open longer. In a local HTTP/1.1
+test with an unwritable proxy temp directory, all four concurrent slow downloads (plain and gzip)
+failed before the change and matched the original bytes after decoding with the new directive.
+
+Under separate production authorization, hold the deployment lock and back up the live include.
+Render the device routes with `renderMultiDeviceNginxRoutes()` from the approved integrated commit.
+Compare against the live include and stop on drift beyond the directive and comment. Replace only
+that include, preserving permissions, run `nginx -t` and reload after success. Do not replay initial
+rollout. Routine Gateway updates do not apply this file. Until it matches, exact-content preflights
+for identity, sharing, Web and push operations can block. Never bypass those checks.
+
+Verify include equality, slow concurrent plain/gzip history lengths and decoded hashes against a
+stable fixture, WebSocket and file streams, temp errors, latency and upstream occupancy. On failure
+restore the backup under lock, retest configuration and reload if the changed config was activated.
+Repeat health and route checks and record the restored drift.
+
 ## HG-283 publication
 
 On 2026-12-22 [PR #797](https://github.com/guoshengliang-coder/hermes-remote/pull/797)

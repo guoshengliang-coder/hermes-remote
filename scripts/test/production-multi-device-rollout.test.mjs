@@ -61,6 +61,9 @@ test("multi-device Nginx routes gzip JSON only on the device API location", () =
   for (const directive of directives) {
     assert.ok(api.includes(`    ${directive}\n`), `device API location carries ${directive}`);
   }
+  assert.match(api, /^    proxy_max_temp_file_size 0;$/m);
+  assert.equal(routes.match(/proxy_max_temp_file_size/g).length, 1);
+  assert.doesNotMatch(api, /proxy_buffering off/);
   assert.doesNotMatch(api, /text\/event-stream/);
   const ws = locations.get("~ ^/v2/devices/[^/]+/(?:ws|voice)$");
   assert.ok(ws, "device WebSocket location is rendered");

@@ -784,6 +784,7 @@ internal fun SessionRow(
                         session.localSendInProgress -> statusColor(StatusTone.RUNNING)
                         isBot || session.pendingCreationUnconfirmed -> MaterialTheme.colorScheme.outline
                         unsentLine -> statusColor(StatusTone.BAD)
+                        rowRuntime?.chat?.remoteRunning == true -> statusColor(StatusTone.RUNNING)
                         else -> runtimeColor(rowRuntime!!.phase)
                     },
                     maxLines = 1,
@@ -972,6 +973,7 @@ internal fun sessionStatusLine(
 ): String? {
     if (sessionStatusIsUnsent(runtime, hasUnsent)) return localized(language, "未发送", "Not sent")
     val value = runtime ?: return null
+    if (value.chat.remoteRunning && !value.phase.isActive) return localized(language, "会话运行中", "Conversation running")
     if (value.phase == SessionRunPhase.IDLE && !value.hasRunningProcesses) return null
     return runtimeLabel(value, language).takeIf { it.isNotBlank() }
 }

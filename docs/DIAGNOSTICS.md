@@ -5,6 +5,11 @@
 > — a day of cross-referencing four data sources — into a ten-minute procedure. Read it before
 > touching any log or database on the production hosts; every step here is read-only.
 
+## 读历史和跨端状态
+
+HTTP 200 只说明已发响应头。按时间和设备路由比对手机 EOF、边缘发送字节、代理临时文件权限错误和 Gateway 取消记录。不要据此推断 WebSocket 已断开。
+电脑任务静默时分别核对上游任务、连接器进程内句柄和同角色分页项目行的运行标记。缺行不足以证明空闲。仅记录脱敏时间、长度和状态。
+
 「列表说思考中、聊天页空白」「跑完了气泡还在转」「重连后等待态变成思考中」——这一类问题永远归结为
 **三个问题**。按顺序回答，每一步都写明去哪里看、看什么。
 

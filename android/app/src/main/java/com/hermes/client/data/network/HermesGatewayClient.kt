@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +16,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonArray
@@ -208,6 +211,21 @@ open class HermesGatewayClient(
     private val generation = AtomicInteger(0)
     private val recentCreateCalls = LinkedHashMap<Long, Pair<Int, String>>()
     internal val liveModels = LiveSessionModels()
+    // A capability belongs to one socket only. An old answer must never enable
+    // new RPC parameters on a replacement backend.
+    private val pagingGeneration = MutableStateFlow<Int?>(null)
+
+    internal suspend fun projectRunSnapshot(profile: String, device: String?, gen: Int): JsonElement? {
+        if (gen != generation.get()) return null
+        val advertised = withTimeoutOrNull(1_500L) { pagingGeneration.first { it == gen } }
+        if (advertised != gen) return null
+        return callChecked("projects.tree", buildJsonObject {
+            put("profile", profile)
+            put("per_project_limit", 1)
+            put("session_limit", 500)
+        }, null, gen, device)
+    }
+
     internal val connectionGeneration: Int get() = generation.get()
     /** Only the first unanswered RPC on a socket may replace that socket. */
     private val recoveredTimeoutGeneration = AtomicInteger(-1)
@@ -932,6 +950,8 @@ open class HermesGatewayClient(
         scope.launch {
             try {
                 val result = withTimeout(rpcTimeoutMs) { deferred.await() }
+                val paging = (result as? JsonObject)?.get("project_sessions_paging")
+                if (paging == JsonPrimitive(true) && gen == generation.get()) pagingGeneration.value = gen
                 val methods = ((result as? JsonObject)?.get("server_requests") as? JsonArray)
                     ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                     .orEmpty()
@@ -1009,6 +1029,7 @@ open class HermesGatewayClient(
         try {
             withTimeout(READY_TIMEOUT_MS) { readyGate.await() }
         } catch (e: TimeoutCancellationException) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             // Every feature reporting its own readiness timeout, 15s apart, with nothing naming
             // the socket, is exactly what HG-27 looked like from the outside.
             DebugLog.log("error", "rpc $what blocked: no gateway.ready in ${READY_TIMEOUT_MS}ms")
@@ -1116,6 +1137,8 @@ open class HermesGatewayClient(
             }
             result
         } catch (e: TimeoutCancellationException) {
+            // A caller ending its own short observation window is not a socket failure.
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             // Previously this threw with no line at all: an opening line and no outcome reads
             // exactly like a request that never returned.
             DebugLog.log("error", "rpc#$id conn=$sentConnectionId $method timed out; ${connectionSnapshot()}")

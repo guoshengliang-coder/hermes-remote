@@ -1014,6 +1014,8 @@ data class ChatUiState(
     // separate prevents the chat from flashing the new-chat empty state before REST returns.
     val historyLoading: Boolean = false,
     val historyLoaded: Boolean = false,
+    // Observation only. Never used to enable stop, queue a prompt or publish notifications.
+    val remoteRunning: Boolean = false,
     val historyError: String? = null,
 ) {
     companion object {

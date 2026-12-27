@@ -1,3 +1,7 @@
+HG-291 checks visible existing chats on foreground open. A confirmed running turn from another
+process can show a temporary status in chat and the session list without granting control.
+See `../docs/ANDROID_SMOKE.md` for cross-device checks.
+
 HG-289 keeps up to 32 confirmed new-chat defaults in app-private, non-backed-up storage scoped
 by server, account, login, Mac and role. The existing profile list supplies optional display hints.
 While connected in the foreground, Android refreshes the default and open draft roles every five
