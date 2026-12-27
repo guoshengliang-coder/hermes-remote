@@ -1,0 +1,88 @@
+package com.hermes.client.ui.chat
+
+import android.content.Intent
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.hermes.client.ui.InChinese
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import com.github.takahirom.roborazzi.captureRoboImage
+import com.hermes.client.data.error.AppErrorCode
+import com.hermes.client.domain.*
+import com.hermes.client.ui.localization.*
+import com.hermes.client.ui.theme.HermesTheme
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w390dp-h820dp-420dpi")
+class TranscriptLinksTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun onlyPublicContentIsSerialized() {
+        val row = ChatMessage("internal", Role.ASSISTANT, "demo token=example123", thinking = "hidden")
+        assertNull(publicTurn(row.copy(role = Role.SYSTEM)))
+        assertNull(publicTurn(row.copy(isStreaming = true)))
+        assertNull(publicTurn(row.copy(delivery = DeliveryState.FAILED)))
+        val safe = requireNotNull(publicTurn(row))
+        val draft = LinkDraft("title", "mac", listOf(PublicTurn("assistant", safe.text, emptyList())))
+        val body = draft.payload().toString()
+        assertTrue(body.contains("demo"))
+        for (part in listOf("example123", "internal", "hidden", "thinking")) assertFalse(body.contains(part))
+        assertEquals(draft.payload(), draft.payload())
+    }
+
+    @Test fun excludeImagesFreezesTextAndNeverLeaksOriginalUrl() {
+        val raw = ChatMessage("1", Role.ASSISTANT, "见 ![图](https://example.org/image.jpg) 的说明")
+        val m = requireNotNull(publicTurn(raw))
+        assertEquals("https://example.org/image.jpg", m.images.single().sourceUrl)
+        assertFalse(m.text.contains("https:"))
+        val draft = LinkDraft("title", "mac", listOf(PublicTurn("assistant", m.text, listOf("sensitive-photo"))))
+        val excluded = draft.withoutImages("[omitted]")
+        assertNotEquals(draft.operation, excluded.operation)
+        assertEquals(m.text + "\n\n[omitted]", excluded.messages.single().text)
+        assertFalse(excluded.payload().toString().contains("sensitive-photo"))
+    }
+
+    @Test fun localizedErrorsAndDirectHandoff() {
+        for (code in AppErrorCode.entries.filter { it.value.startsWith("HR-SNAPSHOT-") }) {
+            val error = linkError(code)
+            assertTrue(error.localizedMessage(AppLanguage.ZH).contains(code.value))
+            assertNotEquals(error.localizedMessage(AppLanguage.ZH), error.localizedMessage(AppLanguage.EN))
+            assertEquals(code.value.last() <= '3', error.retryable)
+        }
+        val url = "https://example.org/s/demo"
+        val intent = transcriptSendIntent(url)
+        assertEquals(Intent.ACTION_SEND, intent.action)
+        assertEquals("text/plain", intent.type)
+        assertEquals(url, intent.getStringExtra(Intent.EXTRA_TEXT))
+        assertFalse(intent.hasExtra(Intent.EXTRA_STREAM))
+    }
+
+    @Test fun preview() = previewTheme(false)
+    @Test fun darkPreview() = previewTheme(true)
+
+    private fun previewTheme(dark: Boolean) {
+        val draft = LinkDraft("项目进度", "mac", listOf(PublicTurn("user", "目前进度如何？", emptyList()),
+            PublicTurn("assistant", "第一阶段已经完成。", emptyList())))
+        compose.setContent {
+            InChinese { HermesTheme(darkTheme = dark) {
+                Surface(Modifier.fillMaxSize()) { LinkPreview(draft, Modifier.padding(20.dp)) }
+            } }
+        }
+        compose.onNodeWithText("目前进度如何？").assertExists()
+        if (System.getenv("HG292_PREVIEW") == "1") {
+            compose.onRoot().captureRoboImage("build/outputs/link-preview-$dark.png")
+        }
+    }
+}

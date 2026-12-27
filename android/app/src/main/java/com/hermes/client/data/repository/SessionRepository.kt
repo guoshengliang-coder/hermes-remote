@@ -557,6 +557,40 @@ class SessionRepository(
         return restoreFiles(mapHistory(rows), sessionId, profile, deviceId)
     }
 
+    // Verify the same ordered rows twice. Never publish a capped window, an unstable page
+    // boundary or the local optimistic tail as a complete public transcript.
+    internal suspend fun linkHistory(
+        id: String, profile: String?, device: String,
+        tooLarge: () -> Nothing = { throw com.hermes.client.data.error.HistoryPageChangedException() },
+    ): List<ChatMessage> {
+        val rows = mutableListOf<MessageDto>()
+        val limit = TranscriptWindow.HISTORY_PAGE_SIZE
+        var chars = 0L
+        suspend fun read(offset: Int, order: MessageOrder = MessageOrder.OLDEST): List<MessageDto> {
+            val raw = rest.messagesRaw(id, profile, device, limit = limit, offset = offset, order = order, preview = true)
+            if (order == MessageOrder.OLDEST && offset == rows.size) {
+                chars += raw.length
+                if (chars > 32L * 1024 * 1024) tooLarge()
+            }
+            return rest.parseMessages(raw)
+        }
+        val seen = mutableSetOf<Int>()
+        repeat(FULL_HISTORY_MAX_PAGES) {
+            val page = read(rows.size)
+            check(page.all { it.id != null && seen.add(it.id) })
+            rows.addAll(page)
+            if (page.size < limit) {
+                for (offset in 0 until rows.size step limit) {
+                    check(read(offset) == rows.subList(offset, minOf(offset + limit, rows.size)))
+                }
+                // A short or malformed oldest page must not silently omit the newest answers.
+                check(read(0, MessageOrder.LATEST).map { it.id } == rows.takeLast(limit).map { it.id })
+                return restoreFiles(mapHistory(rows), id, profile, device)
+            }
+        }
+        tooLarge()
+    }
+
     suspend fun fullHistoryRow(locator: HistoryLocator, deviceId: String?): MessageDto? =
         rest.fullHistoryRow(locator.sessionId, locator.profile, deviceId, locator.rowId, locator.offset)
 

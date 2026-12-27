@@ -1,0 +1,33 @@
+# Optional include inside the existing go.mrlgs.net HTTPS server.
+# Regex locations take precedence over these fallback prefixes. Do not forward
+# malformed snapshot URLs to the website or expose them in its error logs.
+location /s/ { access_log off; error_log /dev/null; return 404; }
+location /v2/public-links/ { access_log off; error_log /dev/null; return 404; }
+location ~ "^/s/[a-f0-9]{64}\.[a-zA-Z0-9_-]{32}$" {
+    include /etc/nginx/snippets/transcript-headers.conf;
+    limit_except GET { deny all; }
+    root /srv/hermes-web/current;
+    try_files /share.html =404;
+}
+location ~ "^/app/(assets/(share|render)-[a-zA-Z0-9_-]+\.(js|css))$" {
+    include /etc/nginx/snippets/transcript-headers.conf;
+    limit_except GET { deny all; }
+    root /srv/hermes-web/current;
+    try_files /$1 =404;
+}
+location ~ "^/v2/public-links/[a-f0-9]{64}\.[a-zA-Z0-9_-]{32}/[pi][0-9]{1,5}$" {
+    include /etc/nginx/snippets/transcript-headers.conf;
+    limit_except GET { deny all; }
+    limit_req zone=transcript_read burst=60 nodelay;
+    proxy_pass https://hermes_gateway_tls;
+    proxy_pass_request_headers off;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host mrlgs.net;
+    proxy_ssl_server_name on;
+    proxy_ssl_name mrlgs.net;
+    proxy_ssl_verify on;
+    proxy_ssl_verify_depth 4;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_buffering off;
+}

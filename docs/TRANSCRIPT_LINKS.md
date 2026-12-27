@@ -1,0 +1,80 @@
+# HG-292 · Public conversation snapshots
+
+The Android owner uses Share transcript → Web link, checks the public preview and chooses
+Create link and share. The system chooser receives only the HTTPS URL. Cancelling that chooser
+does not undo publication. Settings → My shares lists this account's links for inspection,
+copy, resend or revocation. An independently published copy remains available after the chat
+is deleted or the Mac disconnects. It does not automatically receive subsequent messages.
+
+Anyone with the URL, including a forwarding recipient or a messaging service's link scanner,
+can read the snapshot without authentication. No expiration. Revocation stops new retrievals,
+including images, not previously downloaded copies. Check every preview for sensitive text and
+screenshots. Filtering is best effort, not OCR or a guarantee. Exclude pictures if necessary.
+The phone uses authorized Mac images and cached inline images only, with no arbitrary remote
+fetch. Omitted media and private attachments are indicated in place. Unsupported photos require
+retrying or explicitly excluding images. Images are bounded JPEG copies, not originals.
+
+## Version 1 API
+
+The optional top-level HTTPS origin string transcriptLinks in GET /v2/capabilities gates Android.
+The existing Web login surface, Desktop, Connector, Hermes and tunnel protocol need no change.
+The Android account bearer is used only on the normal Gateway origin. No browser cookie
+authorization for management. Control checks device ownership at publication, including before
+commit. The phone assembles the data, so an owner can publish arbitrary content under their own
+account. A public page is not an authenticated transcript or a proof of authorship.
+
+| Request | Response |
+| --- | --- |
+| POST /v2/transcript-links with UUID Idempotency-Key, known Content-Length, JSON deviceId, title and ordered messages of role, text, images (base64 JPEG strings) | id, title, created (epoch ms), count and url. Same operation and bytes return the same record. Conflicting reuse or revoked operation fails. |
+| GET /v2/transcript-links | items sorted newest first, limited by the 100 active shares per account. Check this list after an ambiguous network result before creating another link. |
+| DELETE /v2/transcript-links/{id} | 204 for revocation by creating account. Unknown and unauthorized shares unavailable. |
+| GET /s/{id}.{nonce} on go.mrlgs.net | Static reader. First JSON fetch determines availability. No account controls or app service worker. |
+| GET /v2/public-links/{id}.{nonce}/p{n} or /i{n} | Zero-based page with title/count/pages/messages, 50 rows per page and numeric image references, or JPEG. All requests recheck account and revocation. |
+
+Client verifies two passes of the same ordered persisted history, including compacted rows.
+The history limits and failures still apply. Device API access is needed to create, not to read.
+The service accepts up to 16 MiB per request including base64, 3 MiB per JPEG up to 2048 px,
+100000 messages, 300 title characters. Quotas charge original request bytes (256 MiB per
+account, 4 GiB and 5000 active shares per installation) and reserve 512 MiB free space.
+They are initial guardrails, not measured production capacity. No automatic expiry to recover space.
+Errors use the HR-SNAPSHOT family in ERROR_HANDLING.md.
+
+## Operator checklist (requires separate release authorization)
+
+1. Ship the Web bundle including share.html and its hashed dependencies. Verify those paths match
+   the allowlist in deploy/transcript-links.nginx.conf.template on every Web change. Install
+   Gateway with the feature off. Do not enable until rollback, storage, backup and abuse-removal
+   procedures are tested. No schema migration. Use one account database with pool size >= 2
+   and working PostgreSQL advisory transaction locks across all writers.
+2. Use a dedicated, empty, persistent, encrypted volume with a private 0700 directory owned by
+   the Gateway user, outside every served tree. All slots must use the same volume with coherent
+   reads and atomic same-volume rename. Restrict backups like production data. Content, metadata
+   and nonces on this volume are sensitive. There is no application-layer encryption.
+   Monitor usage, inodes, failed cleanup, rate limits and lock contention. Each write enumerates
+   metadata, so load-test at expected occupancy. Keep the active dataset small until measured.
+3. Reuse the existing go.mrlgs.net HTTPS website and certificate. The public URL is
+   `https://go.mrlgs.net/s/{id}.{nonce}`. Keep it separate from the authenticated mrlgs.net
+   origin. Install deploy/transcript-*.nginx.conf.template as /etc/nginx/snippets/transcript-*.conf
+   (e.g. transcript-headers.conf). Adapt the dist root and verified Gateway upstream.
+   Include transcript-limits.conf once in http before both servers with MIME types enabled.
+   Include transcript-links.conf inside the existing website TLS server as shown in
+   website/deploy/nginx.conf.example. Include transcript-management.conf only in the Gateway
+   server. Verify precedence over generated locations. Keep the website fallback for home,
+   invitations and downloads. Never proxy account APIs through the reader. Browsers may send
+   website cookies to the edge. Strip all incoming headers before proxying public reads.
+   Disable request-path, header and payload logging throughout. No CDN or external analytics.
+   Run nginx -t and the website and reader smoke tests before activation.
+4. Only after approval configure `TRANSCRIPT_LINK_ORIGIN=https://go.mrlgs.net` (no /s/ or trailing slash) and
+   TRANSCRIPT_LINK_DIR (the volume directory), with account auth, binding, multi-device and Web
+   hosting enabled. WEB_APP_DIR must contain share.html. Keep origin stable for existing links.
+   Ensure both slots read the same secrets-free path configuration. Verify capability, creation,
+   recovery after slot switch, read and revoke using a synthetic owner. Remove the feature
+   configuration to disable the routes in both slots. Keep data and revocations on rollback.
+5. Revocation writes a marker before removing data. The cleanup timer checks every 15 minutes,
+   including abandoned staging and pending/deleted accounts. Disabled accounts cannot read.
+   Keep deletion markers permanently and replicate them separately from snapshot backups.
+   Never re-enable restored data before merging all newer markers and reconciling deleted accounts.
+   Missing current markers or uncertain restoration must keep the feature disabled. For abuse,
+   quarantine the public route, identify the affected id without retaining the URL and tombstone
+   it under the same writer exclusion before restoring service. Disabling only publication does
+   not retract previously copied material.

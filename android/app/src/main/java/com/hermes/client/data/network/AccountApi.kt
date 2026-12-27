@@ -32,6 +32,15 @@ open class AccountApi(
     open suspend fun capabilities(baseUrl: String): AccountCapabilitiesDto =
         get(baseUrl, "/v2/capabilities", bearer = null)
 
+    suspend fun transcriptLinks(base: String, bearer: String): TranscriptLinksDto =
+        get(base, "/v2/transcript-links", bearer)
+
+    suspend fun publishTranscript(base: String, bearer: String, body: JsonObject, operation: String): TranscriptLinkDto =
+        post(base, "/v2/transcript-links", body, bearer, operation)
+
+    suspend fun revokeTranscript(base: String, bearer: String, id: String) =
+        deleteNoContent(base, "/v2/transcript-links/${encodePathSegment(id)}", bearer, UUID.randomUUID().toString())
+
     suspend fun accountProfile(baseUrl: String, bearer: String): AccountProfileSyncDto =
         get(baseUrl, "/v2/account-data/snapshot", bearer)
 

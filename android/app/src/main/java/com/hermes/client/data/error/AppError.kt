@@ -71,6 +71,13 @@ enum class AppErrorCode(val value: String) {
     // without naming storage would loop them through the same failure.
     UPDATE_STORAGE_FULL("HR-UPDATE-010"),
     FILE_READ_FAILED("HR-FILE-001"),
+    LINK_FAILED("HR-SNAPSHOT-001"),
+    LINK_HISTORY("HR-SNAPSHOT-002"),
+    LINK_IMAGE("HR-SNAPSHOT-003"),
+    LINK_LIMIT("HR-SNAPSHOT-004"),
+    LINK_DENIED("HR-SNAPSHOT-005"),
+    LINK_CONTENT("HR-SNAPSHOT-006"),
+    LINK_OPEN("HR-SNAPSHOT-007"),
     TRANSCRIPT_FILE_FAILED("HR-FILE-002"),
     // Downloading a Hermes-delivered artifact. Split by cause: a 403/413/missing file is not worth
     // retrying, and "no app can open this type" is not a transfer failure at all — collapsing them

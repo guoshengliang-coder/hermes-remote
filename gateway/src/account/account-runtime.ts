@@ -1,3 +1,4 @@
+import { configuredLinks } from "./transcript-links.js";
 import { AccountProfileSync, PostgresProfileSyncStore } from "./account-profile-sync.js";
 import { AccountModelSync } from "./account-model-sync.js";
 import { readFileSync } from "node:fs";
@@ -404,9 +405,14 @@ export function createAccountRuntime(
         isSessionLive: (principal) => service.isSessionLive(principal),
       })
     : undefined;
+  const links = controlService && multiDeviceEnabled ? configuredLinks(environment, pool) : undefined;
+  const sweep = links && setInterval(() => {
+    void links.cleanup().catch(() => console.warn("HR-SNAPSHOT-001 cleanup deferred"));
+  }, 15 * 60_000).unref();
   retention.start();
   return {
     controller: new AccountHttpController(true, service, {
+      links,
       ...(profileSyncEnabled ? { profileSync: new AccountProfileSync(new PostgresProfileSyncStore(pool), tokens) } : {}),
       ...(modelSyncEnabled ? { modelSync: new AccountModelSync(pool, tokens) } : {}),
       voiceEnabled,
@@ -509,6 +515,7 @@ export function createAccountRuntime(
     } : {}),
     readiness: () => checkDatabaseReadiness(pool, release),
     close: async () => {
+      clearInterval(sweep);
       await retention.close();
       await accessRevocations.close();
       await accessRevocationPool.end();

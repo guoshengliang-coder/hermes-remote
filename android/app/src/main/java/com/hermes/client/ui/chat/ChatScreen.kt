@@ -2468,31 +2468,53 @@ fun ChatScreen(
 
     // ── 分享对话: format first, then destination (HG-40, docs/SESSION_EXCHANGE_REQUIREMENTS.md §6).
     val density = androidx.compose.ui.platform.LocalDensity.current.density
-    if (shareFormatSheet) {
-        ShareTranscriptSheet(
-            onText = { shareFormatSheet = false; shareFormat = ShareFormat.TEXT },
-            onMarkdown = { shareFormatSheet = false; shareFormat = ShareFormat.MARKDOWN },
-            onImage = {
-                shareFormatSheet = false
-                // Strategy A (docs/DESIGN.md §5.13): refuse an over-budget transcript HERE, before
-                // the destination question. Being asked where to send something that cannot be
-                // produced is worse than being told early.
-                if (!transcriptImageFitsBudget(state.messages, density)) {
-                    android.widget.Toast.makeText(
-                        context,
-                        localized(
-                            language,
-                            "对话较长，长图无法完整生成，建议改用 Markdown 文件分享。",
-                            "This conversation is too long for one image — share it as a Markdown file instead.",
-                        ),
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
-                } else {
-                    shareFormat = ShareFormat.IMAGE
-                }
-            },
-            onDismiss = { shareFormatSheet = false },
-        )
+    var linkStarted by rememberSaveable(sessionId, ownerProfile, sessionDeviceId) { mutableStateOf(false) }
+    if (shareFormatSheet || linkStarted) {
+        val linkVm: TranscriptLinksViewModel = hiltViewModel(key = "share-$sessionId-$ownerProfile-$sessionDeviceId")
+        val linkKey = vm.chartNamespace()
+        val fileLabel = localized(language, "[附件未公开]", "[Attachment not shared]")
+        val imageLabel = localized(language, "[图片未公开]", "[Image not shared]")
+        val linkTitle = sessionTitle?.takeIf { it.isNotBlank() } ?: localized(language, "对话记录", "Conversation")
+        fun prepareLink(include: Boolean) {
+            linkStarted = true
+            linkVm.prepare(linkKey, linkTitle, include, fileLabel, imageLabel) {
+                vm.chartNamespace() == linkKey && !vm.state.value.isGenerating && !vm.state.value.remoteRunning
+            }
+        }
+        TranscriptLinkDialog(linkVm, ::prepareLink)
+        if (shareFormatSheet) {
+            val supported by androidx.compose.runtime.produceState(false, linkKey) {
+                value = linkKey[2].isNotBlank() && linkVm.available(linkKey[2])
+            }
+            ShareTranscriptSheet(
+                onLink = if (!supported || state.isGenerating || state.remoteRunning) null else ({
+                    shareFormatSheet = false
+                    prepareLink(true)
+                }),
+                onText = { shareFormatSheet = false; shareFormat = ShareFormat.TEXT },
+                onMarkdown = { shareFormatSheet = false; shareFormat = ShareFormat.MARKDOWN },
+                onImage = {
+                    shareFormatSheet = false
+                    // Strategy A (docs/DESIGN.md §5.13): refuse an over-budget transcript HERE, before
+                    // the destination question. Being asked where to send something that cannot be
+                    // produced is worse than being told early.
+                    if (!transcriptImageFitsBudget(state.messages, density)) {
+                        android.widget.Toast.makeText(
+                            context,
+                            localized(
+                                language,
+                                "对话较长，长图无法完整生成，建议改用 Markdown 文件分享。",
+                                "This conversation is too long for one image — share it as a Markdown file instead.",
+                            ),
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    } else {
+                        shareFormat = ShareFormat.IMAGE
+                    }
+                },
+                onDismiss = { shareFormatSheet = false },
+            )
+        }
     }
 
     val shareSubject = localized(language, "Hermes GO 对话记录", "Hermes GO chat transcript")

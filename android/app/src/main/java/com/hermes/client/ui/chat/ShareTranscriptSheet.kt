@@ -11,6 +11,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.ShortText
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -36,6 +37,7 @@ internal fun ShareTranscriptSheet(
     onMarkdown: () -> Unit,
     onImage: () -> Unit,
     onDismiss: () -> Unit,
+    onLink: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = hermesSheetState()) {
         Text(
@@ -60,6 +62,12 @@ internal fun ShareTranscriptSheet(
             title = l10n("长图", "Image"),
             subtitle = l10n("一张图发出去，适合直接给人看", "One picture to send — best for reading right away"),
             onClick = onImage,
+        )
+        if (onLink != null) ShareFormatRow(
+            icon = Icons.Rounded.Link,
+            title = l10n("网页链接", "Web link"),
+            subtitle = l10n("长对话也能分享，持链接即可阅读", "Share full conversations with anyone with the link"),
+            onClick = onLink,
         )
         androidx.compose.foundation.layout.Spacer(Modifier.size(20.dp))
     }
