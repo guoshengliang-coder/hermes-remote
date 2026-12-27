@@ -82,6 +82,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hermes.client.domain.Session
 import com.hermes.client.data.progress.SessionRunPhase
 import com.hermes.client.data.progress.SessionRuntime
+import com.hermes.client.data.progress.SessionRuntimeKey
+import com.hermes.client.data.progress.ListRunHint
+import androidx.lifecycle.repeatOnLifecycle
 import com.hermes.client.data.progress.isActive
 import com.hermes.client.data.repository.SessionReadStore
 import com.hermes.client.ui.chat.ChatLaunch
@@ -561,10 +564,34 @@ fun SessionsScreen(
                             val isPinned = { s: Session ->
                                 com.hermes.client.data.repository.PinStore.token(s.profile, s.id, s.deviceId) in pins
                             }
+                            val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+                            val rowKeys = androidx.compose.runtime.rememberUpdatedState(
+                                remember(sessionsWithPendingSends) {
+                                    sessionsWithPendingSends.filterNot { it.pendingLocalCreation }.associate {
+                                        sessionListItemKey(it) to SessionRuntimeKey(it.profile ?: "default", it.id, it.deviceId)
+                                    }
+                                }
+                            )
+                            var hints by remember(refreshScope) {
+                                mutableStateOf(emptyMap<SessionRuntimeKey, ListRunHint>())
+                            }
+                            LaunchedEffect(vm, lifecycle, sessionsListState, refreshScope) {
+                                lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                                    vm.observeListRuns(snapshotFlow {
+                                        sessionsListState.layoutInfo.visibleItemsInfo.mapNotNullTo(mutableSetOf()) {
+                                            rowKeys.value[it.key as? String]
+                                        }
+                                    }) { hints = it }
+                                }
+                            }
                             GroupedSessionsList(
                                 sessions = sessionsWithPendingSends,
                                 isPinned = isPinned,
-                                runtimeFor = { vm.runtimeFor(it, runtimes) },
+                                runtimeFor = { session ->
+                                    val runtime = vm.runtimeFor(session, runtimes)
+                                    val key = rowKeys.value[sessionListItemKey(session)]
+                                    if (key == null) runtime else hints[key]?.project(key, runtime) ?: runtime
+                                },
                                 unreadTokens = unreadTokens,
                                 draftTokens = drafts,
                                 unsentTokens = unsent,
@@ -1031,7 +1058,7 @@ internal enum class SessionRowTrailing { RUNTIME, UNREAD, NONE }
  * dot sat 1dp from the unread dot and read as unread (docs/DESIGN.md §5.2, decision 2026-09-02).
  */
 internal fun sessionRowTrailing(runtime: SessionRuntime?, unread: Boolean): SessionRowTrailing = when {
-    runtime?.hasActiveWork == true -> SessionRowTrailing.RUNTIME
+    runtime?.hasActiveWork == true || runtime?.chat?.remoteRunning == true -> SessionRowTrailing.RUNTIME
     unread -> SessionRowTrailing.UNREAD
     runtime?.phase == SessionRunPhase.COMPLETED_UNREAD -> SessionRowTrailing.RUNTIME
     else -> SessionRowTrailing.NONE
@@ -1070,7 +1097,7 @@ private fun runtimeColor(phase: SessionRunPhase) = when (sessionStatusPaint(phas
 private fun RuntimeIndicator(runtime: SessionRuntime) {
     val phase = runtime.phase
     val color = runtimeColor(phase)
-    if ((phase.isActive || runtime.hasRunningProcesses) &&
+    if ((phase.isActive || runtime.hasRunningProcesses || runtime.chat.remoteRunning) &&
         phase !in setOf(
             SessionRunPhase.WAITING_APPROVAL,
             SessionRunPhase.WAITING_CLARIFICATION,

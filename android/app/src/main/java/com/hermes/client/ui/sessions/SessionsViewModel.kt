@@ -22,6 +22,8 @@ import com.hermes.client.data.error.AppErrorCode
 import com.hermes.client.data.auth.AccountSessionManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import com.hermes.client.ui.cron.CronSnapshots
+import kotlinx.coroutines.flow.Flow
+import com.hermes.client.data.progress.ListRunHint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -115,13 +117,23 @@ class SessionsViewModel @Inject constructor(
     val connectionState get() = chat.connectionState
     val consecutiveDroppedConnections: Int get() = chat.consecutiveDroppedConnections
 
+    internal suspend fun observeListRuns(
+        rows: Flow<Set<SessionRuntimeKey>>,
+        publish: (Map<SessionRuntimeKey, ListRunHint>) -> Unit,
+    ) = runtimeStore.observeListRuns(rows, publish)
+
     fun runtimeFor(
         session: Session,
         values: Map<SessionRuntimeKey, SessionRuntime> = runtimes.value,
-    ): SessionRuntime? = values[SessionRuntimeKey(session.profile, session.id, session.deviceId)]
-        ?: values.values.firstOrNull {
-            it.key.sessionId == session.id && (session.deviceId == null || it.key.deviceId == session.deviceId)
+    ): SessionRuntime? {
+        val key = SessionRuntimeKey(session.profile?.ifBlank { null }, session.id, session.deviceId)
+        // A bare stored id is not unique across profiles or Macs.
+        return values[key] ?: when (key.profile) {
+            null -> values[key.copy(profile = "default")]
+            "default" -> values[key.copy(profile = null)]
+            else -> null
         }
+    }
 
     /** The active profile, shown as a subtitle so the tenant context is always visible. */
     val activeProfile: StateFlow<String?> = profileManager.active

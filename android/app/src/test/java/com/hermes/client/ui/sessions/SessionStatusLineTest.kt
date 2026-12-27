@@ -34,6 +34,8 @@ class SessionStatusLineTest {
     @Test fun remoteHintUsesBothLanguagesAndLeavesSendFailureVisible() {
         val idle = runtime(SessionRunPhase.IDLE)
         val remote = idle.copy(chat = idle.chat.copy(remoteRunning = true))
+        assertEquals(SessionRowTrailing.RUNTIME, sessionRowTrailing(remote, unread = true))
+        assertEquals(SessionRowTrailing.RUNTIME, sessionRowTrailing(remote, unread = false))
         assertEquals("会话运行中", sessionStatusLine(remote, AppLanguage.ZH))
         assertEquals("Conversation running", sessionStatusLine(remote, AppLanguage.EN))
         assertEquals("Not sent", sessionStatusLine(remote, AppLanguage.EN, hasUnsent = true))
