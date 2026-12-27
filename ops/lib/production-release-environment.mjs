@@ -4,6 +4,12 @@ import path from "node:path";
 import { renderDeployGatewayEnvironment } from "./deploy-system.mjs";
 import { OpsError } from "./errors.mjs";
 
+const LINK_ORIGIN = "https://go.mrlgs.net";
+const LINK_DIR = "/var/lib/hermes-go/transcripts/data";
+const LINK_LINES = [`TRANSCRIPT_LINK_ORIGIN=${LINK_ORIGIN}`, `TRANSCRIPT_LINK_DIR=${LINK_DIR}`];
+const linkSuffix = inspected => inspected.values?.TRANSCRIPT_LINK_ORIGIN === LINK_ORIGIN
+  ? LINK_LINES.join("\n") + "\n" : "";
+
 const VOICE_KEY = "DOUBAO_ASR_API_KEY_FILE";
 const VOICE_FILE = "/run/hermes-go/secrets/doubao-asr-api-key";
 const VOICE_LINE = `${VOICE_KEY}=${VOICE_FILE}\n`;
@@ -268,7 +274,7 @@ export async function inspectProductionReleaseEnvironment(config, activeSlot) {
 export function renderProductionReleaseEnvironment(config, slot, inspected) {
   const selected = config.slots[slot];
   if (!selected) fail("production_release_candidate_slot_unknown");
-  if (inspected?.mode === "disabled") return renderDeployGatewayEnvironment(config, slot) + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected);
+  if (inspected?.mode === "disabled") return renderDeployGatewayEnvironment(config, slot) + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected) + linkSuffix(inspected);
   if (!new Set(["email_otp", "email_binding", "email_multi_device", "email_identity_web", "email_sharing", "email_sharing_components", "email_sharing_components_web", "email_sharing_components_web_push"]).has(inspected?.mode)
       || !inspected.values) {
     fail("production_release_environment_mode_invalid");
@@ -279,7 +285,7 @@ export function renderProductionReleaseEnvironment(config, slot, inspected) {
       fail("production_release_email_environment_invalid");
     }
     return `${key}=${value}`;
-  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected);
+  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected) + linkSuffix(inspected);
 }
 
 export function renderBindingRolloutEnvironment(config, slot, inspected) {
@@ -298,7 +304,7 @@ export function renderBindingRolloutEnvironment(config, slot, inspected) {
       fail("production_release_email_environment_invalid");
     }
     return `${key}=${value}`;
-  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected);
+  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected) + linkSuffix(inspected);
 }
 
 export function renderMultiDeviceRolloutEnvironment(config, slot, inspected) {
@@ -315,7 +321,7 @@ export function renderMultiDeviceRolloutEnvironment(config, slot, inspected) {
       fail("production_release_email_environment_invalid");
     }
     return `${key}=${value}`;
-  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected);
+  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected) + linkSuffix(inspected);
 }
 
 export function renderIdentityWebRolloutEnvironment(config, slot, inspected) {
@@ -336,7 +342,7 @@ export function renderIdentityWebRolloutEnvironment(config, slot, inspected) {
       fail("production_release_email_environment_invalid");
     }
     return `${key}=${value}`;
-  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected);
+  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected) + linkSuffix(inspected);
 }
 
 export function renderSharingRolloutEnvironment(config, slot, inspected) {
@@ -353,7 +359,7 @@ export function renderSharingRolloutEnvironment(config, slot, inspected) {
       fail("production_release_email_environment_invalid");
     }
     return `${key}=${value}`;
-  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected);
+  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected) + linkSuffix(inspected);
 }
 
 export function renderComponentRolloutEnvironment(config, slot, inspected) {
@@ -370,7 +376,7 @@ export function renderComponentRolloutEnvironment(config, slot, inspected) {
       fail("production_release_email_environment_invalid");
     }
     return `${key}=${value}`;
-  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected);
+  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected) + linkSuffix(inspected);
 }
 
 export function renderWebAppRolloutEnvironment(config, slot, inspected) {
@@ -389,7 +395,7 @@ export function renderWebAppRolloutEnvironment(config, slot, inspected) {
       fail("production_release_email_environment_invalid");
     }
     return `${key}=${value}`;
-  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected);
+  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected) + linkSuffix(inspected);
 }
 
 export function renderPushRolloutEnvironment(config, slot, inspected) {
@@ -407,7 +413,7 @@ export function renderPushRolloutEnvironment(config, slot, inspected) {
       fail("production_release_email_environment_invalid");
     }
     return `${key}=${value}`;
-  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected);
+  }).join("\n") + "\n" + webPushSuffix(inspected) + profileSyncSuffix(inspected) + modelSyncSuffix(inspected) + voiceSuffix(inspected) + linkSuffix(inspected);
 }
 
 export function sameProductionReleaseEnvironment(left, right) {
@@ -419,6 +425,8 @@ function parseCanonicalEnvironment(content) {
     fail("production_release_environment_format_invalid");
   }
   const lines = content.slice(0, -1).split("\n");
+  const links = LINK_LINES.every((line, i) => lines.at(i - LINK_LINES.length) === line);
+  if (links) lines.splice(-LINK_LINES.length);
   const hasVoice = lines.at(-1) === VOICE_LINE.trimEnd();
   if (hasVoice) lines.pop();
   let modelSync;
@@ -476,6 +484,11 @@ function parseCanonicalEnvironment(content) {
   if (profileSync !== undefined) values[PROFILE_SYNC_KEY] = profileSync;
   if (modelSync !== undefined) values[MODEL_SYNC_KEY] = modelSync;
   if (webPush) Object.assign(values,webPush);
+  if (links) {
+    if (values.WEB_APP_ENABLED !== "1") fail("production_release_environment_fields_invalid");
+    values.TRANSCRIPT_LINK_ORIGIN = LINK_ORIGIN;
+    values.TRANSCRIPT_LINK_DIR = LINK_DIR;
+  }
   if (hasVoice) values[VOICE_KEY] = VOICE_FILE;
   return values;
 }
