@@ -1517,3 +1517,20 @@ test("R5-F1 leaves account-mode schema changes to R5-F8 and never rolls back bel
     (error) => error?.technicalCause === "production_release_rollback_below_database_schema",
   );
 });
+
+test("HG-292 keeps only the pinned transcript pair across slots on Web-enabled gateways", async t => {
+  const fixture = await createFixture(t);
+  const config = await loadManagedBaselineConfig(fixture.configPath);
+  const components = await componentsEnvironment(config);
+  const web = renderWebAppRolloutEnvironment(config, "blue", components);
+  const suffix = "TRANSCRIPT_LINK_ORIGIN=https://go.mrlgs.net\nTRANSCRIPT_LINK_DIR=/var/lib/hermes-go/transcripts/data\n";
+  const inspect = async content => {
+    await writeFile(environmentPath(config, "blue"), content, {mode:0o600});
+    return inspectProductionReleaseEnvironment(config, "blue");
+  };
+  assert(!renderProductionReleaseEnvironment(config, "green", await inspect(web)).includes("TRANSCRIPT_LINK_"));
+  assert(renderProductionReleaseEnvironment(config, "green", await inspect(web + suffix)).endsWith(suffix));
+  for (const invalid of [suffix + suffix, suffix.replace("go.", ""), suffix.replace("/data", "/other"), suffix.split("\n")[0]+"\n"])
+    await assert.rejects(inspect(web + invalid));
+  await assert.rejects(inspect(renderProductionReleaseEnvironment(config, "blue", components) + suffix));
+});

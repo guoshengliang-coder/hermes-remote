@@ -211,6 +211,10 @@ export function configuredLinks(env: NodeJS.ProcessEnv, pool: Pool) {
     !/^https:\/\/[a-z0-9.-]+$/.test(origin) || new URL(origin).origin !== origin ||
     origin === env.ACCOUNT_WEB_ORIGIN || env.WEB_APP_ENABLED !== "1" || !env.WEB_APP_DIR)
     throw new Error("Invalid transcript link storage or origin");
+  // Never write to a slot-local fallback if the encrypted bind mount was lost.
+  if (dir === "/var/lib/hermes-go/transcripts/data" &&
+      statSync(dir).dev === statSync("/var/lib/hermes-go").dev)
+    throw new Error("Transcript volume is not mounted");
   accessSync(dir, constants.R_OK | constants.W_OK | constants.X_OK);
   accessSync(join(env.WEB_APP_DIR, "share.html"), constants.R_OK);
   return new TranscriptLinks(dir, origin, {

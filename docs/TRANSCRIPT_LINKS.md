@@ -78,3 +78,18 @@ Errors use the HR-SNAPSHOT family in ERROR_HANDLING.md.
    quarantine the public route, identify the affected id without retaining the URL and tombstone
    it under the same writer exclusion before restoring service. Disabling only publication does
    not retract previously copied material.
+
+### Gateway 0.4.45 production configuration
+
+Bind the same encrypted filesystem into both gateway-slots/{blue,green}/transcripts
+before starting containers. Keep its root owned by root and data/ owned by UID 1000
+with mode 0700. Require the mounts at service startup. Confirm the same filesystem
+and inode via both paths and perform an isolated restore and revocation drill.
+Append this exact optional pair after all existing environment lines under the release lock.
+
+    TRANSCRIPT_LINK_ORIGIN=https://go.mrlgs.net
+    TRANSCRIPT_LINK_DIR=/var/lib/hermes-go/transcripts/data
+
+Routine releases preserve the pair. A missing data directory or same-device fallback
+prevents startup. For rollback close public reads and management first, remove both lines
+and keep the encrypted volume and tombstones intact. Never roll back stored data.
