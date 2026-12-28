@@ -384,78 +384,95 @@ internal val INLINE_PREVIEW_HEIGHT_SCRIPT = """
     })()
 """.trimIndent()
 
-private class InlinePreviewWebView(context: Context, private val onPageTap: () -> Unit) : WebView(context) {
+internal open class InlinePreviewWebView(context: Context, private val onPageTap: () -> Unit) : WebView(context) {
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private var startX = 0f
     private var startY = 0f
-    private var lastX = 0f
-    private var horizontal = false
-    private var tap = false
+    private var pending = false
+    private var dragStart: Long? = null
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                cancelGesture()
                 startX = event.x
-                lastX = event.x
                 startY = event.y
-                horizontal = false
-                tap = true
+                pending = true
             }
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.x - startX
                 val dy = event.y - startY
-                if (tap && (abs(dx) > slop || abs(dy) > slop)) {
-                    tap = false
-                    horizontal = inlinePreviewHorizontal(dx, dy, slop)
-                    if (horizontal) parent?.requestDisallowInterceptTouchEvent(true)
+                if (pending && (abs(dx) > slop || abs(dy) > slop)) {
+                    pending = false
+                    if (inlinePreviewHorizontal(dx, dy, slop)) {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        // Start WebView's clock now. A hold before the drag must not trigger
+                        // a retroactive long press, but hit testing needs the original position.
+                        dragStart = event.eventTime
+                        forwardDrag(event, MotionEvent.ACTION_DOWN)
+                    }
                 }
-                if (horizontal) {
-                    scrollPreview(lastX - event.x)
-                    lastX = event.x
-                }
+                forwardDrag(event, MotionEvent.ACTION_MOVE)
             }
-            MotionEvent.ACTION_POINTER_DOWN -> {
-                tap = false
-                horizontal = false
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (event.actionMasked == MotionEvent.ACTION_UP && tap &&
-                    abs(event.x - startX) <= slop && abs(event.y - startY) <= slop &&
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> cancelGesture()
+            MotionEvent.ACTION_UP -> {
+                if (pending && abs(event.x - startX) <= slop && abs(event.y - startY) <= slop &&
                     event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout()
                 ) dispatchPageTap(event)
-                horizontal = false
-                tap = false
-                parent?.requestDisallowInterceptTouchEvent(false)
+                pending = false
+                forwardDrag(event, MotionEvent.ACTION_UP)
+                finishDrag()
             }
         }
         return true
     }
 
-    private fun scrollPreview(pixels: Float) {
-        val density = resources.displayMetrics.density
-        val x = (startX / density).roundToInt()
-        val y = (startY / density).roundToInt()
-        val dx = (pixels / density).roundToInt()
-        if (dx == 0) return
-        // Forward a scroll delta only, so dragging does not click a page control.
-        // Prefer the width-limited element under the gesture and then the page itself.
-        evaluateJavascript(
-            "(function(){var el=document.elementFromPoint($x,$y),root=document.scrollingElement;" +
-                "while(el&&el!==root){if(/^(auto|scroll|overlay)$/.test(getComputedStyle(el).overflowX)" +
-                "&&el.scrollWidth>el.clientWidth){var old=el.scrollLeft;el.scrollLeft+=($dx);" +
-                "if(old!==el.scrollLeft)return;}el=el.parentElement;}if(root)root.scrollLeft+=($dx);})()",
-            null,
-        )
+    private fun forwardDrag(event: MotionEvent, action: Int) {
+        val start = dragStart ?: return
+        val copy = MotionEvent.obtain(start, event.eventTime, action, event.x, event.y, event.metaState)
+        try {
+            copy.source = event.source
+            if (action == MotionEvent.ACTION_DOWN) copy.setLocation(startX, startY)
+            sendToPage(copy)
+        } finally {
+            copy.recycle()
+        }
     }
 
+    private fun finishDrag() {
+        if (dragStart == null) return
+        dragStart = null
+        parent?.requestDisallowInterceptTouchEvent(false)
+    }
+
+    internal fun cancelGesture() {
+        pending = false
+        val start = dragStart ?: return
+        val cancel = MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(),
+            MotionEvent.ACTION_CANCEL, startX, startY, 0)
+        try {
+            cancel.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            sendToPage(cancel)
+        } finally {
+            cancel.recycle()
+            finishDrag()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelGesture()
+        super.onDetachedFromWindow()
+    }
+
+    internal open fun sendToPage(event: MotionEvent) { super.onTouchEvent(event) }
+
     private fun dispatchPageTap(up: MotionEvent) {
-        // Only a completed tap reaches the page. Replaying through WebView keeps native hit
-        // testing, default control actions and trusted DOM clicks.
+        // Preserve native hit testing and trusted DOM clicks for completed taps.
         val down = MotionEvent.obtain(up)
         try {
             down.action = MotionEvent.ACTION_DOWN
-            super.onTouchEvent(down)
-            super.onTouchEvent(up)
+            sendToPage(down)
+            sendToPage(up)
             onPageTap()
         } finally {
             down.recycle()
@@ -619,6 +636,7 @@ private fun PreviewFrame(
             },
             onRelease = { view ->
                 if (web === view) web = null
+                (view as? InlinePreviewWebView)?.cancelGesture()
                 view.stopLoading()
                 view.destroy()
             },

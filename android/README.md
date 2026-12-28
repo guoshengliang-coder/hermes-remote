@@ -1,3 +1,6 @@
+HG-293 forwards single-finger horizontal drags to inline HTML previews for continuous chart
+selection. Vertical drags still scroll chat. See `../docs/ANDROID_SMOKE.md` for device checks.
+
 HG-291 checks visible existing chats on foreground open. A confirmed running turn from another
 process shows a disabled stop icon and a list spinner without granting control. The resumed list
 refreshes status by visible device and profile without marking chats read.
