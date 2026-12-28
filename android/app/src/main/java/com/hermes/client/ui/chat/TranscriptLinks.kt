@@ -38,12 +38,17 @@ internal fun publicText(text: String): String {
 }
 
 @Serializable
-internal data class PublicTurn(val role: String, val text: String, val images: List<String>)
+internal data class PublicTurn(val role: String, val text: String, val images: List<String>, val chartOffsets: List<Int> = emptyList())
+
+// Whole-message redaction must precede attachment discovery and directive segmentation.
+// A hidden block may span several paragraphs, images and preview directives.
+internal fun publicSource(raw: ChatMessage): ChatMessage =
+    raw.copy(text = privateBlock.replace(raw.text, "[…]")).organizedForDisplay()
 
 internal fun publicTurn(raw: ChatMessage): ChatMessage? {
     if (raw.role == Role.SYSTEM || raw.delivery != DeliveryState.SENT || raw.isStreaming || raw.isError ||
         raw.interrupted || isHiddenTimelineMessage(raw) || timelineNoteFor(raw) != null) return null
-    val m = raw.organizedForDisplay()
+    val m = publicSource(raw)
     val body = if (m.role == Role.USER) withoutAttachmentScaffolding(
         withoutCompressionScaffolding(withoutAttachedContextScaffolding(m.text)),
     ) else m.text
@@ -61,18 +66,20 @@ internal fun publicTurn(raw: ChatMessage): ChatMessage? {
 
 internal data class LinkDraft(
     val title: String, val device: String, val messages: List<PublicTurn>,
+    val agent: String = "Agent",
     val operation: String = UUID.randomUUID().toString(),
 ) {
     fun withoutImages(label: String) = LinkDraft(title, device, messages.map { turn ->
         if (turn.images.isEmpty()) turn else turn.copy(
             text = (listOf(turn.text).filter { it.isNotBlank() } + List(turn.images.size) { label }).joinToString("\n\n"),
-            images = emptyList(),
+            images = emptyList(), chartOffsets = emptyList(),
         )
-    })
+    }, agent)
 
     fun payload() = buildJsonObject {
         put("deviceId", device)
         put("title", title)
+        put("agent", agent)
         put("messages", Json.encodeToJsonElement(messages))
     }
 }
@@ -111,6 +118,7 @@ internal class TranscriptLinksViewModel @Inject constructor(
     private val api: AccountApi,
     private val sessions: SessionRepository,
     private val rest: HermesRestApi,
+    private val files: com.hermes.client.data.repository.ChatFileRepository,
     private val media: com.hermes.client.data.repository.ChatMediaRepository,
     @param:ApplicationContext private val context: Context,
 ) : ViewModel() {
@@ -133,16 +141,21 @@ internal class TranscriptLinksViewModel @Inject constructor(
     suspend fun available(device: String?): Boolean {
         val a = account.value ?: return false
         return try {
-            val origin = api.capabilities(a.baseUrl).transcriptLinks ?: return false
-            if (!origin.matches(Regex("https://[a-z0-9.-]+"))) return false
-            if (device != null) {
-                val token = manager.accessToken(a.modelSyncGeneration) ?: return false
-                if (api.devices(a.baseUrl, token).items.none { it.deviceId == device && it.access == "owner" }) return false
-            }
-            if (!manager.isRequestLoginCurrent(a.modelSyncGeneration)) return false
-            this.origin = origin
+            checkAccess(a.baseUrl, a.modelSyncGeneration, device)
             true
         } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+    }
+
+    private suspend fun checkAccess(base: String, generation: String, device: String?) {
+        val host = api.capabilities(base).transcriptLinks
+        if (host == null || !host.matches(Regex("https://[a-z0-9.-]+"))) throw PreparationError(AppErrorCode.LINK_OWNER)
+        if (device != null) {
+            val bearer = manager.accessToken(generation) ?: throw PreparationError(AppErrorCode.LINK_OWNER)
+            if (device.isBlank() || api.devices(base, bearer).items.none { it.deviceId == device && it.access == "owner" })
+                throw PreparationError(AppErrorCode.LINK_OWNER)
+        }
+        check(manager.isRequestLoginCurrent(generation))
+        origin = host
     }
 
     private fun runAction(fallback: AppErrorCode, block: suspend (String, String) -> LinkState) {
@@ -173,9 +186,13 @@ internal class TranscriptLinksViewModel @Inject constructor(
 
     private class PreparationError(val code: AppErrorCode) : Exception()
 
-    fun prepare(key: List<String>, title: String, include: Boolean, fileLabel: String, imageLabel: String,
+    fun prepare(key: List<String>, title: String, agent: String, cwd: String?, running: Boolean, include: Boolean, fileLabel: String, imageLabel: String,
                 stillCurrent: () -> Boolean) {
         if (current.value.busy) return
+        if (account.value == null || account.value?.accountId != key[1] || account.value?.baseUrl != key[0]) {
+            current.value = LinkState(visible = true, error = linkError(AppErrorCode.LINK_OWNER))
+            return
+        }
         val frozen = current.value.draft
         if (!include && frozen != null) {
             current.value = LinkState(visible = true, includeImages = false, draft = frozen.withoutImages(imageLabel))
@@ -185,12 +202,16 @@ internal class TranscriptLinksViewModel @Inject constructor(
         runAction(AppErrorCode.LINK_HISTORY) { _, _ ->
             val device = key[2]
             val generation = requireNotNull(login)
+            try { checkAccess(key[0], generation, device) }
+            catch (e: CancellationException) { throw e }
+            catch (e: PreparationError) { throw e }
+            catch (_: Exception) { throw PreparationError(AppErrorCode.LINK_FAILED) }
             fun checkOwner() {
                 check(manager.isRequestLoginCurrent(generation) && account.value?.accountId == key[1] &&
                     account.value?.baseUrl == key[0] && device.isNotBlank())
             }
             checkOwner()
-            val history = sessions.linkHistory(key[4], key[3].ifBlank { null }, device) {
+            val history = sessions.linkHistory(key[4], key[3].ifBlank { null }, device, freezeTail = running) {
                 throw PreparationError(AppErrorCode.LINK_LIMIT)
             }
             checkOwner()
@@ -200,7 +221,37 @@ internal class TranscriptLinksViewModel @Inject constructor(
                 if (size > 16L * 1024 * 1024) throw PreparationError(AppErrorCode.LINK_LIMIT)
             }
             val turns = history.mapNotNull { row ->
-                val m = publicTurn(row) ?: return@mapNotNull null
+                val safe = publicTurn(row) ?: return@mapNotNull null
+                val charts = mutableListOf<String>()
+                val offsets = mutableListOf<Int>()
+                val segments = if (row.role == Role.ASSISTANT) segmentPreviewDirectives(publicSource(row).text) else null
+                val m = if (segments == null) safe else {
+                    val prose = StringBuilder()
+                    for (part in segments) when (part) {
+                        is PreviewSegment.Prose -> {
+                            if (prose.isNotEmpty()) prose.append("\n\n")
+                            prose.append(publicTurn(row.copy(text = part.text))?.text.orEmpty())
+                        }
+                        is PreviewSegment.Preview -> {
+                            val target = resolvePreviewTarget(part.directive.file, cwd)
+                            if (target is PreviewTarget.File && target.isHtml && include) {
+                                checkOwner()
+                                if (charts.size >= 32) throw PreparationError(AppErrorCode.LINK_LIMIT)
+                                val chart = try {
+                                    val html = files.previewDocument(target.path, device, INLINE_PREVIEW_MAX_BYTES)
+                                    captureShareChart(context, html)
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { throw PreparationError(AppErrorCode.LINK_IMAGE) }
+                                reserve(chart.length.toLong())
+                                offsets.add(prose.length)
+                                charts.add(chart)
+                            } else {
+                                prose.append("\n\n").append(if (target is PreviewTarget.File && target.isHtml) imageLabel else fileLabel)
+                            }
+                        }
+                    }
+                    safe.copy(text = prose.toString())
+                }
                 val images = if (include) m.images.map { image ->
                     checkOwner()
                     val temp = File.createTempFile("share-", ".img", context.noBackupFilesDir)
@@ -224,11 +275,11 @@ internal class TranscriptLinksViewModel @Inject constructor(
                     if (!include) repeat(m.images.size) { add(imageLabel) }
                 }.joinToString("\n\n")
                 reserve(text.toByteArray().size.toLong())
-                PublicTurn(if (m.role == Role.USER) "user" else "assistant", text, images)
+                PublicTurn(if (m.role == Role.USER) "user" else "assistant", text, charts + images, offsets)
             }
             checkOwner()
             check(turns.isNotEmpty() && withContext(Dispatchers.Main) { stillCurrent() })
-            LinkState(visible = true, includeImages = include, draft = LinkDraft(publicText(title).take(300), device, turns))
+            LinkState(visible = true, includeImages = include, draft = LinkDraft(publicText(title).take(300), device, turns, publicText(agent).trim().take(100).ifBlank { "Agent" }))
         }
     }
 

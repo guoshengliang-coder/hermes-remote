@@ -78,13 +78,23 @@ export function parseTranscript(raw: Buffer) {
   const messages = body.messages.map((m: Record<string, unknown>) => {
     requireValid(m && (m.role === "user" || m.role === "assistant") && Array.isArray(m.images));
     const pictures = m.images.map((image) => images.push(photo(image)) - 1);
-    return { role: m.role, text: text(m.text, MAX), images: pictures };
+    const content = text(m.text, MAX);
+    const offsets = m.chartOffsets;
+    if (offsets !== undefined) {
+      requireValid(Array.isArray(offsets) && offsets.length <= pictures.length && offsets.length <= 32);
+      let previous = 0;
+      for (const offset of offsets) {
+        requireValid(Number.isSafeInteger(offset) && offset >= previous && offset <= content.length);
+        previous = offset;
+      }
+    }
+    return { role: m.role, text: content, images: pictures, ...(offsets ? {chartOffsets: offsets} : {}) };
   });
-  return { deviceId: body.deviceId as string, title: text(body.title, 300), messages, images };
+  return { agent: body.agent === undefined ? undefined : text(body.agent, 100), deviceId: body.deviceId as string, title: text(body.title, 300), messages, images };
 }
 
 interface Meta {
-  owner: string; title: string; created: number; bytes: number; digest: string;
+  agent?: string; owner: string; title: string; created: number; bytes: number; digest: string;
   nonce: string; count: number; pictures: number; pages: number;
 }
 export interface ShareGuard {
@@ -152,7 +162,7 @@ export class TranscriptLinks {
       try {
         const { title, messages, images } = snapshot;
         const pages = Math.ceil(messages.length / 50);
-        const meta: Meta = { owner, title, digest, count: messages.length, pictures: images.length,
+        const meta: Meta = { agent: snapshot.agent, owner, title, digest, count: messages.length, pictures: images.length,
           created: Date.now(), pages, bytes: raw.length, nonce: randomBytes(24).toString("base64url") };
         for (let i = 0; i < pages; i++) await put("p"+i, JSON.stringify(messages.slice(i*50, i*50+50)));
         for (const [i, image] of images.entries()) await put("i"+i, image);
@@ -199,7 +209,7 @@ export class TranscriptLinks {
     requireAccess(index < (image ? m.pictures : m.pages));
     const data = await readFile(join(this.dir,id,part));
     requireAccess(!await this.revoked(id));
-    return image ? data : { title:m.title, count:m.count, pages:m.pages, messages:JSON.parse(data.toString()) };
+    return image ? data : { agent: m.agent, title:m.title, count:m.count, pages:m.pages, messages:JSON.parse(data.toString()) };
   }
 }
 

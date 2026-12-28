@@ -12,58 +12,67 @@ try {
   const origin = "https://go.mrlgs.net";
   const links = new TranscriptLinks(dir,origin,{active:async()=>true,exclusive:async op=>op()});
   const source = await browser.newPage({viewport:{width:480,height:160}});
-  await source.setContent('<div style="font:36px sans-serif;padding:40px;background:#e2ebff;color:#004ac6">Hermes GO</div>');
+  await source.setContent('<div style="font:36px sans-serif;padding:40px;background:#e2ebff;color:#004ac6">自然增长 <span style="background:#004ac6;color:white;padding:0 28px">+23%</span></div>');
   const picture = await source.screenshot({type:"jpeg",encoding:"base64"});
   const messages = Array.from({length:103},(_,i)=>({
     role:i%2?"assistant":"user",
     text:i===0?"本月各渠道的增长情况如何？":i===1?"**自然增长**占比最高。\n\n|渠道|新增|增幅|\n|---|---|---|\n|自然增长|120|+23%|\n|广告|78|+11%|":i===2?"~~~js\n"+ "a".repeat(300)+"\n~~~":String(i),
+    chartOffsets:i===1?["**自然增长**占比最高。".length]:[],
     images:i===1?[picture.toString("base64")]:[],
   }));
-  const record = await links.publish("a",randomUUID(),Buffer.from(JSON.stringify({deviceId:"test",title:"月度分析",messages})),async()=>true);
+  const record = await links.publish("a",randomUUID(),Buffer.from(JSON.stringify({deviceId:"test",agent:"小雪",title:"月度分析",messages})),async()=>true);
   for (const [width, colorScheme] of [[390,"light"],[320,"dark"]]) {
-    const page = await browser.newPage({viewport:{width,height:780},colorScheme});
-    const failures = [];
-    page.on("pageerror",e=>failures.push(e.name));
-    await page.route("**/*",async route=>{
-      const url = new URL(route.request().url());
-      assert.equal(url.origin,origin);
-      if (url.pathname.startsWith("/v2/public-links/")) {
-        const [, , , token,part] = url.pathname.split("/");
-        try {
-          const value = await links.read(token,part);
-          await route.fulfill(Buffer.isBuffer(value) ? {body:value,contentType:"image/jpeg"}:{json:value});
-        } catch { await route.fulfill({status:404}); }
-        return;
+    let expected;
+    for (const local of [true, false]) {
+      const root = local ? "android/app/src/main/assets/share-reader/" : "web/dist/";
+      const page = await browser.newPage({viewport:{width,height:780},colorScheme});
+      const failures = [];
+      page.on("pageerror",e=>failures.push(e.name));
+      await page.route("**/*",async route=>{
+        const url = new URL(route.request().url());
+        assert.equal(url.origin,origin);
+        if (url.pathname.startsWith("/v2/public-links/")) {
+          const [, , , token,part] = url.pathname.split("/");
+          try {
+            const value = await links.read(token,part);
+            await route.fulfill(Buffer.isBuffer(value) ? {body:value,contentType:"image/jpeg"}:{json:value});
+          } catch { await route.fulfill({status:404}); }
+          return;
+        }
+        if (url.href===record.url) return route.fulfill({contentType:"text/html; charset=utf-8",
+          headers:{"Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'"},
+          body:await readFile(root+"share.html")});
+        if (/^\/app\/assets\/(share|render)-[\w-]+\.(css|js)$/.test(url.pathname))
+          return route.fulfill({path:root+url.pathname.slice(local ? 12 : 5)});
+        failures.push("unexpected request");
+        await route.abort();
+      });
+      await page.goto(record.url);
+      await page.waitForSelector("table",{timeout:5000});
+      await page.waitForFunction(()=>document.querySelector("article img")?.naturalWidth>0);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      assert.equal(await page.title(), "小雪 · 月度分析");
+      assert.equal(await page.locator("#agent").textContent(), "小雪");
+      const screenshot = await page.screenshot({path:join(process.argv[3],(local?"local-":"reader-")+colorScheme+".png")});
+      if (local) expected = screenshot;
+      else assert(screenshot.equals(expected), "reader layouts differ");
+      await page.locator("article img").first().click();
+      assert(await page.locator("dialog").isVisible());
+      await page.keyboard.press("Escape");
+      for (const n of [100,103]) {
+        await page.evaluate(()=>scrollTo(0,document.body.scrollHeight));
+        await page.waitForFunction(n=>document.querySelectorAll("article").length>=n,n,{timeout:5000});
       }
-      if (url.href===record.url) return route.fulfill({contentType:"text/html; charset=utf-8",
-        headers:{"Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'"},
-        body:await readFile("web/dist/share.html")});
-      if (/^\/app\/assets\/(share|render)-[\w-]+\.(css|js)$/.test(url.pathname))
-        return route.fulfill({path:"web/dist/"+url.pathname.slice(5)});
-      failures.push("unexpected request");
-      await route.abort();
-    });
-    await page.goto(record.url);
-    await page.waitForSelector("table",{timeout:5000});
-    await page.waitForFunction(()=>document.querySelector("article img")?.naturalWidth>0);
-    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    await page.screenshot({path:join(process.argv[3],"reader-"+colorScheme+".png")});
-    await page.locator("article img").first().click();
-    assert(await page.locator("dialog").isVisible());
-    await page.keyboard.press("Escape");
-    for (const n of [100,103]) {
-      await page.evaluate(()=>scrollTo(0,document.body.scrollHeight));
-      await page.waitForFunction(n=>document.querySelectorAll("article").length>=n,n,{timeout:5000});
+      assert.equal(await page.locator("article").count(),103);
+      if (!local && colorScheme==="dark") {
+        await links.revoke("a",record.id);
+        await page.reload();
+        await page.getByText(/HR-SNAPSHOT-005/).waitFor({timeout:5000});
+        assert.equal(await page.locator("article").count(),0);
+      }
+      assert.deepEqual(failures,[]);
+      await page.close();
     }
-    assert.equal(await page.locator("article").count(),103);
-    if (colorScheme==="dark") {
-      await links.revoke("a",record.id);
-      await page.reload();
-      await page.getByText(/HR-SNAPSHOT-005/).waitFor({timeout:5000});
-      assert.equal(await page.locator("article").count(),0);
-    }
-    assert.deepEqual(failures,[]);
-    await page.close();
   }
   console.log("Reader checked at 320 and 390 pixels");
 } finally {

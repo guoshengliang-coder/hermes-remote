@@ -608,4 +608,5 @@ contain only a fixed operation stage and exception class, never note text, paths
 | HR-SNAPSHOT-004 | Capacity | 分享容量不足，请减少图片或清理分享。 | Reduce images or remove old shares. | No |
 | HR-SNAPSHOT-005 | Missing, revoked or unauthorized | 分享不存在或无权访问。 | Share unavailable or access denied. | No |
 | HR-SNAPSHOT-006 | Invalid or sensitive content | 内容敏感或格式不支持，请检查后再分享。 | Review sensitive or unsupported content. | No |
+| HR-SNAPSHOT-008 | Owner check | 请登录并使用自己的设备，确认服务支持网页分享。 | Sign in, use your own device and check that link sharing is supported. | No |
 | HR-SNAPSHOT-007 | System handoff | 无法打开，请复制链接。 | Unable to open. Copy the link instead. | No |

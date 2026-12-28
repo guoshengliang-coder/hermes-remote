@@ -561,6 +561,7 @@ class SessionRepository(
     // boundary or the local optimistic tail as a complete public transcript.
     internal suspend fun linkHistory(
         id: String, profile: String?, device: String,
+        freezeTail: Boolean = false,
         tooLarge: () -> Nothing = { throw com.hermes.client.data.error.HistoryPageChangedException() },
     ): List<ChatMessage> {
         val rows = mutableListOf<MessageDto>()
@@ -574,17 +575,26 @@ class SessionRepository(
             }
             return rest.parseMessages(raw)
         }
+        // Anchor running conversations before walking the history. An append must neither
+        // invalidate the draft nor bring a later message into a public snapshot.
+        val tail = if (freezeTail) read(0, MessageOrder.LATEST) else null
+        if (tail != null) check(tail.isNotEmpty() && tail.last().id != null)
         val seen = mutableSetOf<Int>()
         repeat(FULL_HISTORY_MAX_PAGES) {
-            val page = read(rows.size)
+            val batch = read(rows.size)
+            val boundary = if (tail == null) -1 else batch.indexOfFirst { it.id == tail.last().id }
+            val page = if (boundary < 0) batch else batch.take(boundary + 1)
             check(page.all { it.id != null && seen.add(it.id) })
             rows.addAll(page)
-            if (page.size < limit) {
+            if (boundary >= 0 || page.size < limit) {
+                if (tail != null) check(boundary >= 0 && rows.takeLast(limit) == tail)
                 for (offset in 0 until rows.size step limit) {
-                    check(read(offset) == rows.subList(offset, minOf(offset + limit, rows.size)))
+                    val expected = rows.subList(offset, minOf(offset + limit, rows.size))
+                    val actual = read(offset)
+                    check((if (tail == null) actual else actual.take(expected.size)) == expected)
                 }
                 // A short or malformed oldest page must not silently omit the newest answers.
-                check(read(0, MessageOrder.LATEST).map { it.id } == rows.takeLast(limit).map { it.id })
+                if (tail == null) check(read(0, MessageOrder.LATEST).map { it.id } == rows.takeLast(limit).map { it.id })
                 return restoreFiles(mapHistory(rows), id, profile, device)
             }
         }

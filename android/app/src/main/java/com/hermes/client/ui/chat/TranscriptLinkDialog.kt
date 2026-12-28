@@ -3,18 +3,14 @@ package com.hermes.client.ui.chat
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.graphics.BitmapFactory
 import androidx.core.net.toUri
-import android.util.Base64
 import android.widget.Toast
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -26,8 +22,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.hermes.client.data.error.AppErrorCode
 import com.hermes.client.data.network.TranscriptLinkDto
 import com.hermes.client.ui.localization.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 internal fun transcriptSendIntent(url: String) = Intent(Intent.ACTION_SEND).apply {
     type = "text/plain"
@@ -46,15 +40,22 @@ internal fun TranscriptLinkDialog(
     val language = LocalAppLanguage.current
     val lifecycle = LocalLifecycleOwner.current
     var confirm by remember { mutableStateOf<TranscriptLinkDto?>(null) }
-    fun action(block: () -> Unit) {
-        try { block() } catch (_: Exception) {
+    fun action(block: () -> Unit): Boolean {
+        return try { block(); true } catch (_: Exception) {
             Toast.makeText(context, linkError(AppErrorCode.LINK_OPEN).localizedMessage(language), Toast.LENGTH_LONG).show()
+            false
         }
     }
     fun send(url: String) = action {
         context.startActivity(Intent.createChooser(transcriptSendIntent(url), localized(language, "分享链接", "Share link")))
     }
     if (account == null || !links.matchesLogin()) {
+        if (state.error?.code == AppErrorCode.LINK_OWNER) {
+            AlertDialog(onDismissRequest = links::close,
+                text = { Text(linkError(AppErrorCode.LINK_OWNER).localizedMessage(language)) },
+                confirmButton = { TextButton(onClick = links::close) { Text(l10n("关闭", "Close")) } })
+            return
+        }
         LaunchedEffect(Unit) { links.close() }
         return
     }
@@ -63,10 +64,11 @@ internal fun TranscriptLinkDialog(
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (links.matchesLogin() && links.state.value.send == link) {
                 links.consumed()
-                send(link)
+                if (send(link)) links.close()
             }
         }
     }
+    if (state.send != null) return
     Dialog(onDismissRequest = { if (!state.busy) links.close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().padding(horizontal = 20.dp)) {
@@ -93,11 +95,28 @@ internal fun TranscriptLinkDialog(
                     }
                 }
                 state.draft?.let { draft ->
-                    LinkPreview(draft, Modifier.weight(1f))
+                    var ready by remember(draft.operation) { mutableStateOf(false) }
+                    var attempt by remember(draft.operation) { mutableIntStateOf(0) }
+                    var timedOut by remember(draft.operation, attempt) { mutableStateOf(false) }
+                    LaunchedEffect(draft.operation, attempt, ready) {
+                        if (!ready) {
+                            kotlinx.coroutines.delay(15_000)
+                            timedOut = true
+                        }
+                    }
+                    if (timedOut && !ready) {
+                        Text(linkError(AppErrorCode.LINK_FAILED).localizedMessage(language))
+                        TextButton(onClick = { attempt++ }) { Text(l10n("重试", "Retry")) }
+                    } else key(attempt) {
+                        LinkPreview(draft, Modifier.weight(1f)) {
+                            ready = it
+                            if (!it) timedOut = true
+                        }
+                    }
                     if (prepare != null && draft.messages.any { it.images.isNotEmpty() }) {
                         TextButton(onClick = { prepare(false) }, enabled = !state.busy) { Text(l10n("排除所有图片", "Exclude all pictures")) }
                     }
-                    Button(onClick = { links.publish(draft) }, enabled = !state.busy && state.error?.retryable != false,
+                    Button(onClick = { links.publish(draft) }, enabled = ready && !state.busy && state.error?.retryable != false,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                         Text(l10n("生成链接并分享", "Create link and share"))
                     }
@@ -112,7 +131,7 @@ internal fun TranscriptLinkDialog(
                             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 TextButton(onClick = { send(record.url) }) { Text(l10n("分享", "Share")) }
                                 TextButton(onClick = { action {
-                                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Hermes GO", record.url))
+                                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(record.title, record.url))
                                     Toast.makeText(context, localized(language, "已复制", "Copied"), Toast.LENGTH_SHORT).show()
                                 } }) { Text(l10n("复制", "Copy")) }
                                 TextButton(onClick = { action { context.startActivity(Intent(Intent.ACTION_VIEW, record.url.toUri())) } }) {
@@ -135,31 +154,5 @@ internal fun TranscriptLinkDialog(
             text = { Text(record.title + "\n" + l10n("原链接将无法再访问正文和图片。", "This link will stop serving text and images.")) },
             confirmButton = { TextButton(onClick = { confirm = null; links.revoke(record.id) }) { Text(l10n("撤销", "Revoke")) } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text(l10n("取消", "Cancel")) } })
-    }
-}
-
-@Composable
-internal fun LinkPreview(draft: LinkDraft, modifier: Modifier = Modifier) {
-    LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 16.dp)) {
-        item {
-            Text(draft.title, style = MaterialTheme.typography.titleLarge)
-            Text(l10n("${draft.messages.size} 条消息", "${draft.messages.size} messages"), style = MaterialTheme.typography.labelMedium)
-        }
-        draft.messages.forEach { turn ->
-            item {
-                Text(if (turn.role == "user") l10n("用户", "User") else "Hermes", color = MaterialTheme.colorScheme.primary)
-                if (turn.text.isNotEmpty()) Text(turn.text)
-            }
-            items(turn.images) { encoded ->
-                val bitmap by produceState<android.graphics.Bitmap?>(null, encoded) {
-                    value = withContext(Dispatchers.Default) {
-                        val bytes = Base64.decode(encoded, Base64.NO_WRAP)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = 4 })
-                    }
-                }
-                bitmap?.let { Image(it.asImageBitmap(), l10n("分享图片", "Shared image"), Modifier.fillMaxWidth().heightIn(min = 96.dp, max = 360.dp)) }
-                    ?: Spacer(Modifier.height(96.dp))
-            }
-        }
     }
 }

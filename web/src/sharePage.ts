@@ -1,11 +1,12 @@
 import { renderMarkdownFragment } from "./markdown/render";
 
-interface Turn { role:"user"|"assistant"; text:string; images:number[] }
-interface Page { title:string; count:number; pages:number; messages:Turn[] }
+interface Turn { role:"user"|"assistant"; text:string; images:number[]; chartOffsets?:number[] }
+interface Page { agent?:string; title:string; count:number; pages:number; messages:Turn[] }
 
 export function sharePage(doc: Document, path: string, request: typeof fetch) {
   const token = /^\/s\/([a-f0-9]{64}\.[A-Za-z0-9_-]{32})$/.exec(path)?.[1];
   const root = "/v2/public-links/" + token + "/";
+  const agent = doc.querySelector("#agent");
   const title = doc.querySelector("h1")!;
   const count = doc.querySelector("#count")!;
   const feed = doc.querySelector("section")!;
@@ -16,6 +17,8 @@ export function sharePage(doc: Document, path: string, request: typeof fetch) {
   let next = 0, busy = false, finished = false, epoch = 0;
   function clear() {
     epoch++;
+    doc.title = "对话分享";
+    if (agent) agent.textContent = "Agent";
     feed.replaceChildren();
     title.textContent = count.textContent = note.textContent = "";
     dialog.querySelector("img")?.removeAttribute("src");
@@ -24,18 +27,25 @@ export function sharePage(doc: Document, path: string, request: typeof fetch) {
     next = 0;
     finished = busy = false;
   }
-  function turn(m: Turn) {
+  function turn(m: Turn, name: string) {
     const item = doc.createElement("article");
     const speaker = doc.createElement("strong");
-    speaker.textContent = m.role === "user" ? "用户" : "Hermes";
+    speaker.textContent = m.role === "user" ? "用户" : name;
     item.className = m.role;
-    item.append(speaker, renderMarkdownFragment(m.text));
-    for (const index of m.images) {
+    item.append(speaker);
+    let cursor = 0;
+    function prose(end: number) {
+      if (end > cursor) item.append(renderMarkdownFragment(m.text.slice(cursor, end)));
+      cursor = end;
+    }
+    for (const [position, index] of m.images.entries()) {
+      const offset = m.chartOffsets?.[position];
+      prose(offset ?? m.text.length);
       const button = doc.createElement("button");
       button.className = "picture";
       const image = doc.createElement("img");
       image.loading = "lazy";
-      image.alt = "对话图片";
+      image.alt = offset === undefined ? "对话图片" : "图表快照，点击放大";
       image.onerror = () => {
         button.textContent = "HR-SNAPSHOT-003 图片无法加载，点击重试 · Retry image";
         button.onclick = () => { button.replaceChildren(image); image.src = root + "i" + index; };
@@ -51,6 +61,7 @@ export function sharePage(doc: Document, path: string, request: typeof fetch) {
       button.append(image);
       item.append(button);
     }
+    prose(m.text.length);
     return item;
   }
   async function load() {
@@ -72,12 +83,15 @@ export function sharePage(doc: Document, path: string, request: typeof fetch) {
       if (pending !== epoch) return;
       if (!page.messages.length || page.pages !== Math.ceil(page.count/50) ||
           page.messages.length !== Math.min(50, page.count - next*50)) throw new Error();
-      const items = page.messages.map(turn);
+      const name = page.agent?.trim() || "Agent";
+      const items = page.messages.map(m => turn(m, name));
+      if (agent) agent.textContent = name;
+      doc.title = name + " · " + page.title;
       title.textContent = page.title;
       count.textContent = page.count + " 条消息 · 只读快照";
       feed.append(...items);
       finished = ++next === page.pages;
-      note.textContent = finished ? "以上为分享时的全部对话 · Hermes GO" : "";
+      note.textContent = finished ? "以上为分享时的全部对话" : "";
       more.textContent = "继续阅读";
       more.hidden = finished;
     } catch {

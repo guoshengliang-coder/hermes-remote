@@ -72,3 +72,17 @@ test("API never reflects unsafe content or accepts anonymous management",async t
   for (const value of [body.toString().replace('"user"','"system"'),body.toString().replace('[]','["invalid"]')])
     assert.throws(()=>parseTranscript(Buffer.from(value)));
 });
+
+test("preserves the public agent name while rejecting private labels and unbound chart offsets", async t => {
+  const dir = await mkdtemp(join(tmpdir(),"agent-"));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  const links = new TranscriptLinks(dir,origin,{active:async()=>true,exclusive:async op=>op()});
+  const data = {...JSON.parse(body.toString()), agent:"小雪"};
+  const record = await links.publish("owner",randomUUID(),Buffer.from(JSON.stringify(data)),owns);
+  const page = await links.read(record.url.split("/").pop()!, "p1");
+  assert(!Buffer.isBuffer(page) && page.agent === "小雪");
+  for (const agent of ["/Users/private", "x".repeat(101), 42])
+    assert.throws(()=>parseTranscript(Buffer.from(JSON.stringify({...data,agent}))));
+  data.messages[0].chartOffsets = [0];
+  assert.throws(()=>parseTranscript(Buffer.from(JSON.stringify(data))));
+});
