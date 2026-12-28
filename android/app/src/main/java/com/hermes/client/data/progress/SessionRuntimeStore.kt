@@ -46,6 +46,10 @@ import com.hermes.client.ui.chat.withUserMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,6 +72,21 @@ data class SessionRuntimeKey(
     /** Opaque account-mode Mac route; null for legacy sessions. */
     val deviceId: String? = null,
 )
+
+/** List-only evidence never registers a chat, mutates read receipts or grants control. */
+internal data class ListRunHint(
+    val running: Boolean,
+    val terminal: Long,
+    val occurred: Long,
+) {
+    fun project(key: SessionRuntimeKey, runtime: SessionRuntime?): SessionRuntime? {
+        if (runtime != null && (runtime.key != key || runtime.phase.isActive ||
+                runtime.lastTerminalAt != terminal || runtime.occurredAt != occurred)) return runtime
+        if (runtime == null && (terminal != 0L || occurred != 0L || !running)) return null
+        val base = runtime ?: SessionRuntime(key)
+        return base.copy(chat = base.chat.copy(remoteRunning = running))
+    }
+}
 
 enum class ManualHistoryResult { CHANGED, UNCHANGED, BUSY }
 
@@ -361,7 +380,8 @@ class SessionRuntimeStore(
     internal var nowProvider: () -> Long = { System.currentTimeMillis() }
     private data class RunScope(val login: String?, val device: String?, val profile: String, val generation: Int)
     private val visibleChecks = ConcurrentHashMap<SessionRuntimeKey, Job>()
-    private val projectReads = ConcurrentHashMap<RunScope, kotlinx.coroutines.Deferred<Map<String, Boolean>>>()
+    private class ProjectRead(val result: kotlinx.coroutines.Deferred<Map<String, Boolean>>, var observers: Int = 0)
+    private val projectReads = mutableMapOf<RunScope, ProjectRead>()
 
     private val hintExpiry = ConcurrentHashMap<SessionRuntimeKey, Job>()
     private val visible = ConcurrentHashMap.newKeySet<SessionRuntimeKey>()
@@ -824,8 +844,8 @@ class SessionRuntimeStore(
     private fun invalidateVisibleChecks() {
         visibleChecks.values.forEach { it.cancel() }
         visibleChecks.clear()
-        projectReads.values.forEach { it.cancel() }
-        projectReads.clear()
+        val pending = synchronized(projectReads) { projectReads.values.toList().also { projectReads.clear() } }
+        pending.forEach { it.result.cancel() }
         _runtimes.update { map ->
             map.mapValues { (_, r) ->
                 if (r.chat.remoteRunning) r.copy(chat = r.chat.copy(remoteRunning = false)) else r
@@ -845,14 +865,90 @@ class SessionRuntimeStore(
                 emptyMap()
             }
         }
-        val existing = projectReads.putIfAbsent(scope, read)
-        if (existing != null) {
-            read.cancel()
-            return existing.await()
+        // Chat and list may share the same RPC in a split layout. Only the last
+        // departing observer owns cancellation of an unfinished shared request.
+        val shared = synchronized(projectReads) {
+            val current = projectReads[scope]?.takeUnless { it.result.isCompleted }
+                ?: ProjectRead(read).also { projectReads[scope] = it }
+            current.observers++
+            current
         }
-        read.invokeOnCompletion { projectReads.remove(scope, read) }
-        return read.await()
+        if (shared.result !== read) read.cancel()
+        return try {
+            shared.result.await()
+        } finally {
+            val last = synchronized(projectReads) {
+                --shared.observers == 0 && projectReads.remove(scope, shared)
+            }
+            if (last) shared.result.cancel()
+        }
     }
+
+    // Called only while the list is resumed. Keep a single bounded projection per
+    // visible device/profile, so scrolling within one group never issues per-row reads.
+    internal suspend fun observeListRuns(
+        rows: Flow<Set<SessionRuntimeKey>>,
+        publish: (Map<SessionRuntimeKey, ListRunHint>) -> Unit,
+    ) = kotlinx.coroutines.coroutineScope {
+        val login = accountSessions?.session?.map { it?.modelSyncGeneration } ?: flowOf(null)
+        val route = accountSessions?.transportRouteEpoch ?: flowOf(0L)
+        val visibleRows = MutableStateFlow<Set<SessionRuntimeKey>>(emptySet())
+        launch { rows.collect { visibleRows.value = it } }
+        try {
+            combine(chatRepository.connectionState, login, route) { state, owner, epoch ->
+                Triple(state, owner, epoch)
+            }.distinctUntilChanged().collectLatest { (state, owner, epoch) ->
+                publish(emptyMap())
+                if (state !is ConnectionState.Connected || (accountSessions != null && owner == null)) return@collectLatest
+                val generation = chatRepository.connectionGeneration
+                val hints = mutableMapOf<SessionRuntimeKey, ListRunHint>()
+                val jobs = mutableMapOf<RunScope, Job>()
+                kotlinx.coroutines.coroutineScope {
+                    visibleRows.map { keys ->
+                        keys.filter(::isCurrentDeviceRoute).mapTo(mutableSetOf()) {
+                            RunScope(owner, it.deviceId, it.profile ?: DEFAULT_PROFILE, generation)
+                        }
+                    }.distinctUntilChanged().collect { scopes ->
+                        for (scope in jobs.keys - scopes) {
+                            jobs.remove(scope)?.cancel()
+                            hints.keys.removeAll { scope.matches(it) }
+                        }
+                        publish(hints.toMap())
+                        for (scope in scopes - jobs.keys) jobs[scope] = launch {
+                            delay(250L) // coalesce layout and scroll churn
+                            while (isActive && connected && appInForeground) {
+                                val before = _runtimes.value
+                                val flags = try {
+                                    projectFlags(scope)
+                                } catch (cancelled: CancellationException) {
+                                    if (!isActive) throw cancelled
+                                    emptyMap()
+                                }
+                                if (!isActive || !connected || !appInForeground ||
+                                    chatRepository.connectionGeneration != generation ||
+                                    accountSessions?.session?.value?.modelSyncGeneration != owner ||
+                                    (accountSessions?.transportRouteEpoch?.value ?: 0L) != epoch) break
+                                hints.keys.removeAll { scope.matches(it) }
+                                for ((id, running) in flags) {
+                                    val key = SessionRuntimeKey(scope.profile, id, scope.device)
+                                    val previous = before[key]
+                                    if (previous?.phase?.isActive == true || (!running && previous?.chat?.remoteRunning != true)) continue
+                                    hints[key] = ListRunHint(running, previous?.lastTerminalAt ?: 0L, previous?.occurredAt ?: 0L)
+                                }
+                                publish(hints.toMap())
+                                delay(WATCHDOG_TICK_MS)
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            publish(emptyMap())
+        }
+    }
+
+    private fun RunScope.matches(key: SessionRuntimeKey) =
+        key.deviceId == device && (key.profile ?: DEFAULT_PROFILE) == profile
 
     // Opening a chat must not wait for the minute tick. Unlike probe(), this
     // path must never fall back to attaching to the session on a failed read.
@@ -922,12 +1018,6 @@ class SessionRuntimeStore(
         } else {
             visible -= key
             visibleChecks.remove(key)?.cancel()
-            val profile = key.profile ?: DEFAULT_PROFILE
-            if (visible.none { it.deviceId == key.deviceId && (it.profile ?: DEFAULT_PROFILE) == profile }) {
-                projectReads.forEach { (scope, read) ->
-                    if (scope.device == key.deviceId && scope.profile == profile) read.cancel()
-                }
-            }
         }
         _visibleSessions.value = visible.toSet()
         if (value && appInForeground) scheduleWatchdog()

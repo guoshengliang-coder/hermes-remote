@@ -4,12 +4,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.assertIsNotEnabled
+import com.hermes.client.ui.chat.RemoteStopIndicator
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
@@ -48,7 +54,7 @@ class RemoteRunScreenshotTest {
                     LocalAppLanguage provides language,
                 ) {
                     Surface {
-                        Column(Modifier.width(360.dp)) {
+                        Column(Modifier.width(360.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             SessionRow(
                                 session = Session("s", "Analysis", "model", null, 1, "personal"),
                                 runtime = SessionRuntime(SessionRuntimeKey("personal", "s", null),
@@ -57,12 +63,17 @@ class RemoteRunScreenshotTest {
                                 onOpen = {}, onTogglePin = {}, onRename = { null }, onArchive = { null }, onDelete = { null },
                             )
                             RemoteRunLabel(language)
+                            androidx.compose.foundation.layout.Row(Modifier.align(Alignment.End)) { RemoteStopIndicator(language) }
                         }
                     }
                 }
             }
         }
-        compose.onAllNodesWithText(label, useUnmergedTree = true).assertCountEquals(2)
+        val stop = if (language == AppLanguage.ZH) "请在电脑端停止" else "Stop on your computer"
+        compose.onAllNodesWithText(label, useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithText("$label · $stop").assertCountEquals(1)
+        compose.onNodeWithContentDescription(stop).assertIsNotEnabled()
+        compose.onNodeWithTag("run-spinner").assertIsDisplayed()
         val target = File("build/outputs/hg291/$language.png")
         target.parentFile?.mkdirs()
         compose.onRoot().captureRoboImage(target.absolutePath,

@@ -13,6 +13,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceTimeBy
@@ -84,6 +85,71 @@ class ActivePhaseBackstopTest : SessionRuntimeTest() {
         runCurrent()
 
         coVerify(exactly = 1) { f.chat.resume("s1", "personal") }
+    }
+
+    @Test fun listSharesOneReadAcrossRowsRenewsAndDoesNotRegisterChats() = runTest {
+        val f = fixture()
+        val key = SessionRuntimeKey("personal", "s1")
+        val other = key.copy(sessionId = "s2")
+        val rows = MutableStateFlow(setOf(key, other))
+        var hints = emptyMap<SessionRuntimeKey, ListRunHint>()
+        f.store.setAppInForeground(true)
+        coEvery { f.chat.projectRuns("personal", null, any()) } returnsMany listOf(
+            mapOf("s1" to true, "s2" to false), mapOf("s1" to true), mapOf("s1" to false),
+        )
+        val observer = backgroundScope.launch { f.store.observeListRuns(rows) { hints = it } }
+        advanceTimeBy(500)
+        assertTrue(hints.getValue(key).project(key, null)!!.chat.remoteRunning)
+        assertFalse(other in hints)
+        rows.value = setOf(key)
+        advanceTimeBy(75_000)
+        coVerify(exactly = 2) { f.chat.projectRuns("personal", null, any()) }
+        assertTrue(hints.getValue(key).running)
+        assertTrue(f.store.runtimes.value.isEmpty())
+        assertTrue(f.store.visibleSessions.value.isEmpty())
+        coVerify(exactly = 0) { f.chat.resume(any(), any()) }
+        advanceTimeBy(46_000)
+        assertFalse(key in hints)
+        observer.cancel()
+        runCurrent()
+        assertTrue(hints.isEmpty())
+        advanceTimeBy(65_000)
+        coVerify(exactly = 3) { f.chat.projectRuns("personal", null, any()) }
+    }
+
+    @Test fun closingChatDoesNotCancelTheListsSharedRead() = runTest {
+        val f = fixture()
+        val key = f.store.register("s1", "personal")
+        f.store.setAppInForeground(true)
+        val pending = kotlinx.coroutines.CompletableDeferred<Map<String, Boolean>>()
+        coEvery { f.chat.projectRuns("personal", null, any()) } coAnswers { pending.await() }
+        var hints = emptyMap<SessionRuntimeKey, ListRunHint>()
+        f.store.setVisible(key, true)
+        val observer = backgroundScope.launch {
+            f.store.observeListRuns(MutableStateFlow(setOf(key))) { hints = it }
+        }
+        advanceTimeBy(500)
+        f.store.setVisible(key, false)
+        pending.complete(mapOf("s1" to true))
+        runCurrent()
+        coVerify(exactly = 1) { f.chat.projectRuns("personal", null, any()) }
+        assertTrue(hints[key]?.running == true)
+        assertFalse(f.store.runtimes.value.getValue(key).chat.remoteRunning)
+        observer.cancel()
+    }
+
+    @Test fun listSnapshotCannotOverrideNewerRunOrCompletion() {
+        val key = SessionRuntimeKey("personal", "s1", "mac")
+        val hint = ListRunHint(true, 0, 0)
+        val idle = SessionRuntime(key)
+        for (runtime in listOf(
+            idle.copy(phase = SessionRunPhase.WAITING_APPROVAL),
+            idle.copy(phase = SessionRunPhase.SUBMITTING),
+            idle.copy(lastTerminalAt = 10L),
+            idle.copy(occurredAt = 10L),
+            idle.copy(key = key.copy(profile = "other")),
+            idle.copy(key = key.copy(deviceId = "other")),
+        )) assertFalse(hint.project(key, runtime)!!.chat.remoteRunning)
     }
 
     @Test fun openingInForegroundReadsStatusOnceWithoutAttaching() = runTest {

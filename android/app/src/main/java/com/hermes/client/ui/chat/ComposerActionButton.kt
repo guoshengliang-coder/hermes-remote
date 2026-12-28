@@ -31,6 +31,7 @@ internal fun ComposerActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     queueing: Boolean = false,
+    remoteOnly: Boolean = false,
 ) {
     IconButton(onClick = onClick, enabled = enabled, modifier = modifier.size(48.dp)) {
         Surface(
@@ -43,6 +44,7 @@ internal fun ComposerActionButton(
                 Icon(
                     imageVector = if (isStop) Icons.Rounded.Stop else SendUpIcon,
                     contentDescription = when {
+                        remoteOnly -> localized(language, "请在电脑端停止", "Stop on your computer")
                         isStop -> localized(language, "停止", "Stop")
                         queueing -> localized(language, "加入待发送队列", "Add to send queue")
                         else -> localized(language, "发送", "Send")
@@ -53,4 +55,10 @@ internal fun ComposerActionButton(
             }
         }
     }
+}
+
+/** A project lease proves activity only. This icon has no control callback. */
+@Composable
+internal fun RemoteStopIndicator(language: AppLanguage) {
+    ComposerActionButton(isStop = true, enabled = false, language = language, onClick = {}, remoteOnly = true)
 }
