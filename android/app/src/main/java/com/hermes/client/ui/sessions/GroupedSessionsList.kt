@@ -68,7 +68,8 @@ internal fun GroupedSessionsList(
         var index = 0
         for (section in sections) {
             if (section.sessions.isEmpty()) continue
-            index++ // header
+            val headerIndex = index
+            index++
             val row = section.sessions.indexOfFirst {
                 it.profile == pinTarget.profile && it.deviceId == pinTarget.deviceId &&
                     (it.lineageRootId ?: it.id) == (pinTarget.lineageRootId ?: pinTarget.id)
@@ -77,7 +78,7 @@ internal fun GroupedSessionsList(
                 onRevealHandled()
                 collapsed = collapsed - section.id
                 withFrameNanos { }
-                listState.animateScrollToItem(if (row == 0) index - 1 else index + row)
+                listState.animateScrollToItem(if (row == 0) headerIndex else index + row)
                 break
             }
             if (section.id !in collapsed) index += section.sessions.size

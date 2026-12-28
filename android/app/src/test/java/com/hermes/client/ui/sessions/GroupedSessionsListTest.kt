@@ -68,6 +68,7 @@ class GroupedSessionsListTest {
         "op", PendingSendConversation("account", "mac-a", "personal", "c", null, false), "", now, prepared = true,
     )
     private val returned = mutableStateOf<SendListFeedback?>(null)
+    private val pinReveal = mutableStateOf(0L)
     private var reveals = 0
     private var opened: Session? = null
 
@@ -86,6 +87,7 @@ class GroupedSessionsListTest {
                         Surface {
                             GroupedSessionsList(
                                 sessions = rows.value,
+                                pinReveal = pinReveal.value, pinTarget = c,
                                 returnedSend = returned.value,
                                 onRevealHandled = { reveals++; returned.value = null },
                                 isPinned = { it.id in pins.value },
@@ -104,6 +106,23 @@ class GroupedSessionsListTest {
         }
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
+    }
+
+    @Test fun firstPinnedRowIsRevealedBelowManyAttentionRows() {
+        val waiting = (1..24).map { session("waiting-$it") }
+        rows.value = waiting + c
+        phases.value = waiting.associate { it.id to SessionRunPhase.WAITING_APPROVAL }
+        pins.value = emptySet()
+        show()
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText(c.title).assertDoesNotExist()
+        compose.runOnIdle {
+            pins.value = setOf(c.id)
+            pinReveal.value = 1L
+        }
+        compose.onNodeWithText("已置顶").assertIsDisplayed()
+        compose.onNodeWithText(c.title).assertIsDisplayed()
+        assertEquals(1, reveals)
     }
 
     @Test fun sentRowIsRevealedOnceAfterDelayedRegroupingBelowManyPins() {
