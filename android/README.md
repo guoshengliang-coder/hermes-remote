@@ -3,8 +3,12 @@ Code blocks and table edges align with prose. Wide tables can expand to fit thei
 Chat tables use 17sp text and adapt short two-column status tables to wide screens.
 See `../docs/ANDROID_SMOKE.md` for reading and table checks.
 
+HG-293 forwards single-finger horizontal drags to inline HTML previews for continuous chart
+selection. Vertical drags still scroll chat. See `../docs/ANDROID_SMOKE.md` for device checks.
+
 HG-291 checks visible existing chats on foreground open. A confirmed running turn from another
-process can show a temporary status in chat and the session list without granting control.
+process shows a disabled stop icon and a list spinner without granting control. The resumed list
+refreshes status by visible device and profile without marking chats read.
 See `../docs/ANDROID_SMOKE.md` for cross-device checks.
 
 HG-289 keeps up to 32 confirmed new-chat defaults in app-private, non-backed-up storage scoped

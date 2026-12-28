@@ -530,6 +530,8 @@ fun ChatScreen(
     val queueScope = androidx.compose.runtime.rememberCoroutineScope()
     var savingQueue by remember(sessionId) { mutableStateOf(false) }
     val hasOutgoingContent = draft.isNotBlank() || state.pendingAttachments.isNotEmpty()
+    val remoteOnly = state.remoteRunning && !state.isGenerating
+    val showRemoteStop = remoteOnly && !hasOutgoingContent
     val showStop = state.isGenerating && sessionWritable && (!hasOutgoingContent || !vm.queueAvailable)
     val canSend = !savingQueue && !queued.stopping && !draftBusy && !messageActionBusy && composerRecoveryError == null && preparingAttachments == 0 && attachingSessions == 0 && canSend(
         connected,
@@ -1449,7 +1451,7 @@ fun ChatScreen(
                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                if (state.remoteRunning && !state.isGenerating) {
+                if (remoteOnly) {
                     RemoteRunLabel(language)
                 }
                 // HG-38: the chips all arrive at once when the last conversation is rendered, so
@@ -1635,6 +1637,7 @@ fun ChatScreen(
                             onRelease = { releaseVoice(it) },
                             onAdd = { showAttachSheet = true },
                             onStop = stopGeneration,
+                            showRemoteStop = showRemoteStop,
                         )
                     } else if (composerFocused) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
@@ -1718,7 +1721,8 @@ fun ChatScreen(
                                 IconButton(onClick = { showAttachSheet = true }, enabled = sessionWritable && !draftBusy) {
                                     Icon(Icons.Rounded.Add, contentDescription = localized(language, "添加内容", "Add content"), modifier = Modifier.size(28.dp))
                                 }
-                                ComposerActionButton(
+                                if (showRemoteStop) RemoteStopIndicator(language)
+                                else ComposerActionButton(
                                     isStop = showStop,
                                     enabled = (showStop && !queued.stopping) || canSend,
                                     language = language,
@@ -1749,8 +1753,11 @@ fun ChatScreen(
                                     isStop = false, enabled = canSend, language = language, onClick = { submit() },
                                     queueing = state.isGenerating || queued.messages.isNotEmpty(),
                                 )
-                                else -> IconButton(onClick = { showAttachSheet = true }, enabled = sessionWritable && !draftBusy) {
-                                    Icon(Icons.Rounded.Add, contentDescription = localized(language, "添加内容", "Add content"), modifier = Modifier.size(28.dp))
+                                else -> {
+                                    IconButton(onClick = { showAttachSheet = true }, enabled = sessionWritable && !draftBusy) {
+                                        Icon(Icons.Rounded.Add, contentDescription = localized(language, "添加内容", "Add content"), modifier = Modifier.size(28.dp))
+                                    }
+                                    if (showRemoteStop) RemoteStopIndicator(language)
                                 }
                             }
                         }
@@ -3154,7 +3161,7 @@ internal fun rememberDownloadOwner(
 @Composable
 internal fun RemoteRunLabel(language: com.hermes.client.ui.localization.AppLanguage) {
     Text(
-        localized(language, "会话运行中", "Conversation running"),
+        localized(language, "会话运行中 · 请在电脑端停止", "Conversation running · Stop on your computer"),
         color = com.hermes.client.ui.theme.statusColor(com.hermes.client.ui.theme.StatusTone.RUNNING),
         style = MaterialTheme.typography.bodySmall,
     )
