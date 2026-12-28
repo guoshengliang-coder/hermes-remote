@@ -62,7 +62,14 @@ it("keeps a static fallback and marks a failed interactive preview", async () =>
       {role:"assistant",text:"图",images:[0],chartOffsets:[1],embedded:[0]}]}))
     .mockResolvedValueOnce(new Response("",{status:404})));
   await reader.load();
-  document.querySelector("iframe")?.dispatchEvent(new Event("load"));
+  const frame = document.querySelector("iframe")!;
+  const channel = new MessageChannel();
+  const connect = (origin:string) => window.dispatchEvent(new MessageEvent("message", {
+    origin, source:frame.contentWindow, data:"chart-ready", ports:[channel.port1]
+  }));
+  connect("https://unexpected.example");
+  expect(document.querySelector("[data-interactive=pending]")).not.toBeNull();
+  connect("null");
   await vi.waitFor(()=>expect(document.querySelector("[data-interactive=failed] img")).not.toBeNull());
   expect(document.querySelector("iframe")).toBeNull();
   reader.clear();

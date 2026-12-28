@@ -1,3 +1,4 @@
+import { escapeUTF8 as escape } from "entities";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, rm, statfs, writeFile } from "node:fs/promises";
@@ -221,8 +222,6 @@ export class TranscriptLinks {
     const title = m.title.trim() || "对话分享";
     const description = (m.agent || "Agent") + " · " + m.count + " 条消息";
     const image = this.origin + (m.pictures ? "/v2/public-links/" + token + "/i0" : "/app/icon-512.png");
-    const escape = (s: string) => s.replaceAll("&","&amp;").replaceAll("<","&lt;")
-      .replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
     const tags = Object.entries({"og:title":title,"og:description":description,"og:type":"article",
       "og:image":image,"og:url":this.origin+"/s/"+token}).map(([key,value]) =>
         `<meta property="${key}" content="${escape(value)}">`).join("\n");

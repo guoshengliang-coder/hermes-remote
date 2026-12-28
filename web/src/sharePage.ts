@@ -88,35 +88,41 @@ export function sharePage(doc: Document, path: string, request: typeof fetch) {
           button.hidden = !frame.hidden;
           toggle.textContent = frame.hidden ? "查看交互图表" : "查看静态图";
         };
-        const channel = new MessageChannel();
+        let port: MessagePort | undefined;
         const timeout = setTimeout(fallback, 10000);
         function fallback() {
           clearTimeout(timeout);
-          channel.port1.close();
+          port?.close();
+          doc.defaultView?.removeEventListener("message", connect);
           button.dataset.interactive = "failed";
           frame.remove();
           toggle.remove();
           button.hidden = false;
         }
-        channel.port1.onmessage = event => {
+        function rendered(event: MessageEvent) {
           if (!frame.isConnected || !Number.isFinite(event.data)) return fallback();
           clearTimeout(timeout);
-          channel.port1.close();
+          port?.close();
           delete button.dataset.interactive;
           frame.height = String(Math.max(120, Math.min(800, event.data)));
           frame.className = "";
           toggle.hidden = false;
           button.hidden = true;
-        };
-        frame.onload = async () => {
-          frame.onload = null;
+        }
+        async function connect(event: MessageEvent) {
+          if (!frame.isConnected || event.source !== frame.contentWindow || event.origin !== "null" ||
+              event.data !== "chart-ready" || !event.ports[0]) return;
+          doc.defaultView?.removeEventListener("message", connect);
+          port = event.ports[0];
+          port.onmessage = rendered;
           try {
             const response = await request(root+"c"+index, {cache:"no-store",credentials:"omit",redirect:"error"});
             if (!response.ok) return fallback();
             const source = await response.text();
-            if (frame.isConnected) frame.contentWindow?.postMessage(source, "*", [channel.port2]);
+            if (frame.isConnected) port.postMessage(source);
           } catch { fallback(); }
-        };
+        }
+        doc.defaultView?.addEventListener("message", connect);
         frame.src = "/app/chart-frame.html";
         item.append(frame, toggle);
       }
