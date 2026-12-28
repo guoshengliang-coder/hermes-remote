@@ -44,6 +44,36 @@ class InlinePreviewDeviceTest {
     @get:Rule val activity = ActivityScenarioRule(ComponentActivity::class.java)
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 
+    @Test fun allTwelveMonthsFitInsideTheInlineViewport() {
+        activity.scenario.onActivity { activity ->
+            activity.setContent {
+                HermesTheme {
+                    val scope = rememberCoroutineScope()
+                    val host = remember {
+                        InlinePreviewHost(scope, {
+                            (1..12).joinToString("") { """<div style="height:125px">Month $it</div>""" }
+                        }, { "/" }, {}, {}, {}, {})
+                    }
+                    CompositionLocalProvider(LocalInlinePreviewHost provides host) {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            InlinePreviewBlock(PreviewDirective("/months.html", 1200), "months", false)
+                        }
+                    }
+                }
+            }
+        }
+        await("the last month fits without scrolling inside the WebView") {
+            val result = ArrayBlockingQueue<String>(1)
+            activity.scenario.onActivity { activity ->
+                findWebView(activity.window.decorView)?.evaluateJavascript(
+                    """document.querySelectorAll('div').length === 12 &&
+                       document.querySelector('div:last-of-type').getBoundingClientRect().bottom <= innerHeight + 1""",
+                ) { result.offer(it ?: "false") }
+            }
+            result.poll(500, TimeUnit.MILLISECONDS) == "true"
+        }
+    }
+
     @Test fun widePreviewScrollsHorizontallyWithoutStealingPageClicksOrChatScroll() {
         var cardBounds = androidx.compose.ui.geometry.Rect.Zero
         val expansions = AtomicInteger()
