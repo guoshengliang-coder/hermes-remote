@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkReleaseCoverage, releaseTargets } from '../lib/hermes-release-coverage.mjs';
+import { checkReleaseCoverage, releaseTargets, verifyWebsiteChartFrame, verifyWebsiteChartRoute, isTranscriptEdgeCandidate } from '../lib/hermes-release-coverage.mjs';
 
 const repository = 'https://github.com/guoshengliang-coder/hermes-remote';
 const main = 'a'.repeat(40);
 const merged = 'b'.repeat(40);
 const previous = 'c'.repeat(40);
 const first = { itemKey: 'HG-259', developmentEventId: 'one', requiredArtifacts: ['android', 'web'] };
-const second = { ...first, developmentEventId: 'two', requiredArtifacts: ['website'] };
+const second = { ...first, developmentEventId: 'two', requiredArtifacts: ['unknown'] };
 const evaluate = (candidates, artifacts, resolveIntegration = async () => ({ repository, branch: 'main', commit: merged })) =>
   checkReleaseCoverage({ snapshot: { candidates }, artifacts, repository, targetHead: main, resolveIntegration,
     contains: async (descendant, ancestor) => descendant === main || descendant === ancestor });
@@ -27,6 +27,35 @@ test('preserves every delivery and fails closed for unknown targets or unverifie
   assert.match(result.results[0].reason, /integration/);
   assert.match(result.results[1].reason, /Unsupported/);
   assert.throws(() => releaseTargets(['androidApp', 'android']), /duplicate/);
+});
+
+test('requires distinct website source coverage', async () => {
+  const candidate = { ...first, requiredArtifacts: ['web', 'website'] };
+  const web = { sourceCommit: main };
+  assert.equal((await evaluate([candidate], { web })).ready, false);
+  assert.equal((await evaluate([candidate], { web, website: web })).ready, true);
+});
+
+test('checks website chart bytes and sandbox policy', () => {
+  const body = Buffer.from('<html></html>');
+  const policy = "sandbox allow-scripts; default-src 'none'; frame-ancestors 'self'";
+  const header = 'Content-Security-Policy: ' + policy;
+  verifyWebsiteChartFrame(header, body, body, policy);
+  assert.throws(() => verifyWebsiteChartFrame(header, Buffer.from('old'), body, policy));
+  assert.throws(() => verifyWebsiteChartFrame(header + '; script-src *', body, body, policy));
+  assert.throws(() => verifyWebsiteChartFrame('', body, body, policy));
+});
+
+test('requires a live chart route and scopes website coverage to PR 827', () => {
+  const response = 'HTTP/2 404\r\nReferrer-Policy: no-referrer\r\nCache-Control: private, no-store\r\n';
+  const body = JSON.stringify({ error: { code: 'HR-SNAPSHOT-005' } });
+  verifyWebsiteChartRoute(response, body);
+  assert.throws(() => verifyWebsiteChartRoute(response, '{}'));
+  assert.throws(() => verifyWebsiteChartRoute('HTTP/2 404\r\n'));
+  assert.throws(() => verifyWebsiteChartRoute(response.replace('404', '200'), body));
+  for (const number of [827, 828]) {
+    assert.equal(isTranscriptEdgeCandidate({ completion: { kind: 'github', url: repository + '/pull/' + number } }, repository), number === 827);
+  }
 });
 
 test('post-merge readiness verifies both the chosen head and real merge on live main', async () => {

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadBundleManifest } from '../ops/lib/config.mjs';
-import { gatewaySource, publishClients, verifyActiveGateway } from './lib/hermes-release-coverage.mjs';
+import { gatewaySource, publishClients, verifyActiveGateway, verifyWebsiteChartFrame, verifyWebsiteChartRoute, isTranscriptEdgeCandidate } from './lib/hermes-release-coverage.mjs';
 import { checkReleaseCoverage, desktopPublication, releaseTargets } from './lib/hermes-release-coverage.mjs';
 import { readReleaseSnapshot } from './lib/missiongo-release-snapshot.mjs';
 import { inspectReleaseTools } from './lib/hermes-release-tools.mjs';
@@ -50,6 +50,25 @@ function checkGateway(bundle) {
   verifyActiveGateway(bundle, active, capabilities.server?.version);
 }
 
+function checkWebsiteChartFrame() {
+  const response = execFileSync('curl', ['--fail', '--silent', '--show-error', '--include', '--suppress-connect-headers',
+    '--max-time', '20', '--max-filesize', '262144', 'https://go.mrlgs.net/app/chart-frame.html'],
+  { timeout: 25_000, maxBuffer: 262144 });
+  const boundary = response.indexOf('\r\n\r\n');
+  if (boundary < 0) throw new Error('Missing public website response headers');
+  const headers = response.subarray(0, boundary).toString('utf8');
+  const template = readFileSync('deploy/transcript-links.nginx.conf.template', 'utf8');
+  const policy = template.match(/add_header Content-Security-Policy "(sandbox allow-scripts;[^"]+)" always;/)?.[1];
+  verifyWebsiteChartFrame(headers, response.subarray(boundary + 4), readFileSync('web/public/chart-frame.html'), policy);
+  const fakeToken = '0'.repeat(64) + '.' + '0'.repeat(32);
+  const route = execFileSync('curl', ['--silent', '--show-error', '--include', '--max-filesize', '16384', '--suppress-connect-headers',
+    '--max-time', '20', 'https://go.mrlgs.net/v2/public-links/' + fakeToken + '/c0'],
+  { timeout: 25_000, encoding: 'utf8', maxBuffer: 16384 });
+  const routeBoundary = route.indexOf('\r\n\r\n');
+  if (routeBoundary < 0) throw new Error('Missing public chart route response headers');
+  verifyWebsiteChartRoute(route.slice(0, routeBoundary), route.slice(routeBoundary + 4));
+}
+
 function mainCheck(head) {
   const runs = JSON.parse(execFileSync('gh', ['run', 'list', '--repo', slug, '--branch', 'main', '--commit', head,
     '--event', 'push', '--json', 'workflowName,status,conclusion', '--limit', '100'], { encoding: 'utf8', timeout: 25_000 }));
@@ -63,7 +82,7 @@ try {
   const { values } = parseArgs({ options: { candidates: { type: 'string' }, head: { type: 'string' },
     'candidates-digest': { type: 'string' }, 'android-version': { type: 'string' },
     'gateway-manifest': { type: 'string' },
-    'desktop-config': { type: 'string' }, 'desktop-version': { type: 'string' }, web: { type: 'boolean' }, publish: { type: 'boolean' } } });
+    'desktop-config': { type: 'string' }, 'desktop-version': { type: 'string' }, web: { type: 'boolean' }, 'website-transcript-edge': { type: 'boolean' }, publish: { type: 'boolean' } } });
   const { candidates, head, 'candidates-digest': expectedDigest, 'android-version': version } = values;
   const desktop = values['desktop-config'];
   if (Boolean(desktop) !== Boolean(values['desktop-version'])) throw new Error('Incomplete Desktop inputs');
@@ -87,12 +106,19 @@ try {
   const manifest = values['gateway-manifest'];
   if (manifest !== undefined && !isAbsolute(manifest)) throw new Error('Absolute Gateway manifest path required');
   const bundle = manifest && await loadBundleManifest(manifest);
+  const website = values['website-transcript-edge'];
+  if (website && (!values.web || !bundle)) throw new Error('Website transcript edge requires Web and Gateway');
+  if (website && snapshot.candidates.some(candidate =>
+    candidate.requiredArtifacts.includes('website') && !isTranscriptEdgeCandidate(candidate, repository))) {
+    throw new Error('The transcript edge verifier covers only the reviewed PR #827 website delivery');
+  }
   if (bundle && desktop) throw new Error('Gateway and Desktop need separate publication plans');
   const artifacts = {
     ...(bundle ? { gateway: gatewaySource(bundle, head, JSON.parse(readFileSync('gateway/package.json', 'utf8')).version) } : {}),
     ...(desktop ? { macosApp: { sourceCommit: head } } : {}),
     ...(version ? { android: { sourceCommit: head } } : {}),
     ...(values.web ? { web: { sourceCommit: head } } : {}),
+    ...(website ? { website: { sourceCommit: head } } : {}),
   };
   const coverage = await checkReleaseCoverage({ snapshot, repository, targetHead: head, artifacts,
     resolveIntegration, contains: (descendant, ancestor) => {
@@ -125,6 +151,7 @@ try {
         web: values.web ? () => {
           cleanCurrentMain(head);
           invoke('bash', ['scripts/publish-web-app.sh'], { ...process.env, WEB_PUBLISH_VERIFY_PUBLIC: '1' });
+          if (website) checkWebsiteChartFrame();
         } : undefined,
         android: version ? () => {
           cleanCurrentMain(head);
