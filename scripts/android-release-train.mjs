@@ -27,7 +27,7 @@ export const PREPARATION_TASKS = Object.freeze([':app:testDebugUnitTest', ':app:
 
 const USAGE = `usage:
   node scripts/android-release-train.mjs prepare --notes-file <path> (--summary <text> | --summary-file <path>) [--no-merge]
-  node scripts/android-release-train.mjs publish <version>
+  node scripts/android-release-train.mjs publish <version> [--expected-head <commit>]
 
 prepare runs development checks without release credentials, prepares a CI-built release,
 and stops after the release PR is merged. It does not produce or approve an APK.
@@ -51,14 +51,18 @@ export function parseArgs(argv) {
     return options;
   }
   if (command === 'publish') {
-    if (rest.length !== 1 || !/^\d+\.\d+\.\d+$/.test(rest[0])) throw new Error('publish needs exactly one <version>, e.g. 0.1.141');
-    return {command, version: rest[0]};
+    const pinned = rest.length === 3 && rest[1] === '--expected-head' && /^[0-9a-f]{40}$/.test(rest[2]);
+    if ((!pinned && rest.length !== 1) || !/^\d+\.\d+\.\d+$/.test(rest[0])) throw new Error('publish needs exactly one <version>, e.g. 0.1.141');
+    return {command, version: rest[0], ...(pinned ? {expectedHead: rest[2]} : {})};
   }
   throw new Error(USAGE);
 }
 
 // What must hold on origin/main before its commit may be tagged for publication.
-export function publishRefusal({version, gradleText, releaseFileExists, tagExists}) {
+export function publishRefusal({version, gradleText, releaseFileExists, tagExists, expectedHead, commit}) {
+  if (expectedHead !== undefined && expectedHead !== commit) {
+    return 'HR-RELEASE-009 主线已变更，请重新核对发布范围和提交。 Main changed. Recheck the release scope and commit before retrying.';
+  }
   const {versionName} = parseGradleVersions(gradleText);
   if (versionName !== version) return `origin/main is at ${versionName}, not ${version} — merge the release PR first`;
   if (!releaseFileExists) return `origin/main has no android/releases/${version}.json`;
@@ -137,14 +141,14 @@ function prepare(options) {
   ].join('\n'));
 }
 
-async function publish({version}) {
+async function publish({version, expectedHead}) {
   const tag = `android-v${version}`;
   sh('git', ['fetch', '--quiet', 'origin', 'main']);
   const commit = sh('git', ['rev-parse', 'origin/main']);
   const refusal = publishRefusal({
-    version,
-    gradleText: sh('git', ['show', `origin/main:${GRADLE_PATH}`]),
-    releaseFileExists: spawnSync('git', ['cat-file', '-e', `origin/main:android/releases/${version}.json`], {cwd: ROOT}).status === 0,
+    version, expectedHead, commit,
+    gradleText: sh('git', ['show', `${commit}:${GRADLE_PATH}`]),
+    releaseFileExists: spawnSync('git', ['cat-file', '-e', `${commit}:android/releases/${version}.json`], {cwd: ROOT}).status === 0,
     tagExists: sh('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]) !== '',
   });
   if (refusal) return fail(4, `REFUSED: ${refusal}`);

@@ -121,6 +121,14 @@ Hermes GO 的发布前置走本仓库的 `node scripts/release-readiness.mjs --c
 对本仓库的 Android、Desktop 内测和 Web 批次，`node scripts/hermes-release-publish.mjs` 校验精确 `--head`、全量
 `--candidates`、同份候选的 `--candidates-digest` 与产物范围（`--android-version <version>` 、`--desktop-version <version> --desktop-config <file>` 和／或
 `--web`）。默认只检查。经发布授权后加 `--publish`，依次执行所选的 Desktop 内测发布、Android 官方标签发布与 Web 原子切换。
+含 Gateway、Web 和 Android 的批次另传 `--gateway-manifest <绝对路径>`，指向相同 main 提交的
+Gateway OCI 清单和同目录归档。先执行不带 `--publish` 的完整覆盖检查，核对版本、来源和归档哈希。
+登记发布开始后，按 `docs/DEPLOYMENT.md` 的 R5-F1 独立部署 Gateway，确认已提交并完成公网验证。
+刷新候选和覆盖证据后，携带相同清单执行 `--publish`。入口只读核对生产 current 清单和公网版本，
+再发布 Web 并回读公开首页，重新核对 Gateway 后发布 Android。任一失败立即停止，按实际结果对账。
+组合入口以 `--expected-head` 固定 Android 标签提交，主线前移即停止并重新核对。
+此组合不含 Desktop，不提供自动部署 Gateway 或重试已发布部分的能力。
+
 它要求每条待发布交付的实际合并提交都包含在本次产物来源中。遇到未知来源、范围或其他产物时停止。
 发布后还必须独立核实公开产物并完成原批次逐项交接。成功退出不能代替发布凭据或人工验收。
 

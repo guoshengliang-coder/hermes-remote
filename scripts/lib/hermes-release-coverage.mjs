@@ -1,7 +1,35 @@
+import { isDeepStrictEqual } from 'node:util';
 import { candidateIdentity } from './missiongo-release-snapshot.mjs';
 
 const sha = /^[0-9a-f]{40}$/;
-const publishers = new Map([['android', 'android'], ['androidApp', 'android'], ['web', 'web'], ['macosApp', 'macosApp']]);
+const publishers = new Map([['android', 'android'], ['androidApp', 'android'], ['web', 'web'], ['gateway', 'gateway'], ['macosApp', 'macosApp']]);
+
+// loadBundleManifest has already validated the schema and the local archive hash.
+export function gatewaySource(bundle, head, version) {
+  if (bundle.schemaVersion !== 3 || bundle.sourceCommit !== head || bundle.serverVersion !== version) {
+    throw new Error('Gateway bundle differs from the release checkout');
+  }
+  return { sourceCommit: bundle.sourceCommit };
+}
+
+export function verifyActiveGateway({ archivePath, ...expected }, active, publicVersion) {
+  if (!isDeepStrictEqual(expected, active) || publicVersion !== expected.serverVersion) {
+    throw new Error('Gateway publication has not been verified');
+  }
+}
+
+// R5-F1 is an independent deployment. Verify it again after the Web build and switch.
+export function publishClients({ gateway, web, android }) {
+  if (gateway) {
+    gateway();
+    web?.();
+    if (web && android) gateway();
+    android?.();
+  } else {
+    android?.();
+    web?.();
+  }
+}
 
 export function releaseTargets(artifacts) {
   if (!Array.isArray(artifacts) || artifacts.length === 0) throw new Error('Missing required release artifacts');

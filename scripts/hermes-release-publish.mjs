@@ -1,7 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { loadBundleManifest } from '../ops/lib/config.mjs';
+import { gatewaySource, publishClients, verifyActiveGateway } from './lib/hermes-release-coverage.mjs';
 import { checkReleaseCoverage, desktopPublication, releaseTargets } from './lib/hermes-release-coverage.mjs';
 import { readReleaseSnapshot } from './lib/missiongo-release-snapshot.mjs';
 import { inspectReleaseTools } from './lib/hermes-release-tools.mjs';
@@ -40,6 +42,14 @@ function invoke(command, args, env = process.env) {
   if (result.status !== 0) throw new Error(`Official publisher ended without success (${result.error?.message ?? result.signal ?? result.status})`);
 }
 
+function checkGateway(bundle) {
+  const options = { timeout: 25_000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
+  const active = JSON.parse(execFileSync('ssh', ['-o', 'BatchMode=yes', 'kkk@mrlgs.net',
+    'sudo -n cat /opt/hermes-go/current/bundle.manifest.json'], options));
+  const capabilities = JSON.parse(execFileSync('curl', ['-fsS', 'https://mrlgs.net/v2/capabilities'], options));
+  verifyActiveGateway(bundle, active, capabilities.server?.version);
+}
+
 function mainCheck(head) {
   const runs = JSON.parse(execFileSync('gh', ['run', 'list', '--repo', slug, '--branch', 'main', '--commit', head,
     '--event', 'push', '--json', 'workflowName,status,conclusion', '--limit', '100'], { encoding: 'utf8', timeout: 25_000 }));
@@ -52,6 +62,7 @@ function mainCheck(head) {
 try {
   const { values } = parseArgs({ options: { candidates: { type: 'string' }, head: { type: 'string' },
     'candidates-digest': { type: 'string' }, 'android-version': { type: 'string' },
+    'gateway-manifest': { type: 'string' },
     'desktop-config': { type: 'string' }, 'desktop-version': { type: 'string' }, web: { type: 'boolean' }, publish: { type: 'boolean' } } });
   const { candidates, head, 'candidates-digest': expectedDigest, 'android-version': version } = values;
   const desktop = values['desktop-config'];
@@ -73,8 +84,16 @@ try {
   const config = desktop && JSON.parse(readFileSync(desktop, 'utf8'));
   const desktopArgs = desktop && desktopPublication(config, JSON.parse(readFileSync(config.receipt, 'utf8')),
     head, values['desktop-version']);
-  const artifacts = { ...(desktop ? { macosApp: { sourceCommit: head } } : {}),
-    ...(version ? { android: { sourceCommit: head } } : {}), ...(values.web ? { web: { sourceCommit: head } } : {}) };
+  const manifest = values['gateway-manifest'];
+  if (manifest !== undefined && !isAbsolute(manifest)) throw new Error('Absolute Gateway manifest path required');
+  const bundle = manifest && await loadBundleManifest(manifest);
+  if (bundle && desktop) throw new Error('Gateway and Desktop need separate publication plans');
+  const artifacts = {
+    ...(bundle ? { gateway: gatewaySource(bundle, head, JSON.parse(readFileSync('gateway/package.json', 'utf8')).version) } : {}),
+    ...(desktop ? { macosApp: { sourceCommit: head } } : {}),
+    ...(version ? { android: { sourceCommit: head } } : {}),
+    ...(values.web ? { web: { sourceCommit: head } } : {}),
+  };
   const coverage = await checkReleaseCoverage({ snapshot, repository, targetHead: head, artifacts,
     resolveIntegration, contains: (descendant, ancestor) => {
       const result = spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { timeout: 25_000 });
@@ -101,9 +120,17 @@ try {
         invoke(process.execPath, desktopArgs);
         cleanCurrentMain(head);
       }
-      if (version) invoke(process.execPath, ['scripts/android-release-train.mjs', 'publish', version]);
-      cleanCurrentMain(head);
-      if (values.web) invoke('bash', ['scripts/publish-web-app.sh'], { ...process.env, WEB_PUBLISH_VERIFY_PUBLIC: '1' });
+      publishClients({
+        gateway: bundle && (() => checkGateway(bundle)),
+        web: values.web ? () => {
+          cleanCurrentMain(head);
+          invoke('bash', ['scripts/publish-web-app.sh'], { ...process.env, WEB_PUBLISH_VERIFY_PUBLIC: '1' });
+        } : undefined,
+        android: version ? () => {
+          cleanCurrentMain(head);
+          invoke(process.execPath, ['scripts/android-release-train.mjs', 'publish', version, '--expected-head', head]);
+        } : undefined,
+      });
     } finally {
       rmdirSync(lock);
     }

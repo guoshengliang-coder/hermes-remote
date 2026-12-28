@@ -5,6 +5,7 @@ const files = [
   'website/scripts/publish-desktop-internal.mjs',
   'website/src/internal-dmg-publication.mjs',
   'scripts/verify-desktop-update-combination.mjs',
+  'ops/lib/config.mjs',
   'scripts/release-preflight.mjs',
   'scripts/release-readiness.mjs',
   'scripts/hermes-release-publish.mjs',
@@ -31,7 +32,7 @@ export function inspectReleaseTools(base, git) {
     return { file, actual, expected, matches: actual === expected };
   });
   return { inventory, verified: inventory.every(file => file.matches),
-    capabilities: ['coverage-v2', 'live-github-integration', 'android-official-release-train', 'web-atomic-publisher', 'desktop-internal-publisher'] };
+    capabilities: ['coverage-v2', 'gateway-r5f1-verification', 'live-github-integration', 'android-official-release-train', 'web-atomic-publisher', 'desktop-internal-publisher'] };
 }
 
 export function verifyPullRequestState(pr, { expectedHead, base, reference, git }) {

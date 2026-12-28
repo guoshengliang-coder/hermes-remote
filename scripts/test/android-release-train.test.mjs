@@ -85,3 +85,14 @@ test('CI release preparation executes development checks, never local packaging 
   assert.match(failed.stderr, /development_checks_failed/);
   assert.doesNotMatch(readFileSync(log, 'utf8'), /gh pr create|git commit|git push/);
 });
+
+test('an unchanged version cannot authorize a different main commit', () => {
+  const expectedHead = 'a'.repeat(40);
+  const args = ['publish', '0.1.141', '--expected-head'];
+  assert.throws(() => parseArgs([...args, 'main']));
+  const options = parseArgs([...args, expectedHead]);
+  assert.equal(options.expectedHead, expectedHead);
+  const input = {...options, gradleText: GRADLE, releaseFileExists: true, tagExists: false};
+  assert.match(publishRefusal({...input, commit: 'b'.repeat(40)}), /HR-RELEASE-009/);
+  assert.equal(publishRefusal({...input, commit: expectedHead}), null);
+});

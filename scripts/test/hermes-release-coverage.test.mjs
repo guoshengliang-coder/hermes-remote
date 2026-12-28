@@ -73,3 +73,37 @@ test('publication failures are bilingual and do not echo operator input', async 
   assert.match(result.stderr, /HR-RELEASE-009 发布检查.*Release incomplete.*Retryable/);
   assert.doesNotMatch(result.stderr, /private-example/);
 });
+
+test('a Gateway delivery requires the actual Gateway source alongside both clients', async () => {
+  const rows = [{ ...first, requiredArtifacts: ['androidApp', 'gateway', 'web'] }];
+  const source = { sourceCommit: main };
+  const clients = { android: source, web: source };
+  assert.equal((await evaluate(rows, clients)).ready, false);
+  assert.equal((await evaluate(rows, { ...clients, gateway: { sourceCommit: previous } })).ready, false);
+  assert.equal((await evaluate(rows, { ...clients, gateway: source })).ready, true);
+});
+
+test('Gateway publication checks exact source, version, active bundle and public version', async () => {
+  const { gatewaySource, verifyActiveGateway } = await import('../lib/hermes-release-coverage.mjs');
+  const bundle = { schemaVersion: 3, sourceCommit: main, serverVersion: '0.4.46', archiveSha256: '1'.repeat(64) };
+  assert.deepEqual(gatewaySource(bundle, main, '0.4.46'), { sourceCommit: main });
+  assert.throws(() => gatewaySource(bundle, previous, '0.4.46'));
+  assert.throws(() => gatewaySource(bundle, main, '0.4.45'));
+  verifyActiveGateway({ ...bundle, archivePath: '/local' }, bundle, '0.4.46');
+  assert.throws(() => verifyActiveGateway(bundle, { ...bundle, archiveSha256: '2'.repeat(64) }, '0.4.46'));
+  assert.throws(() => verifyActiveGateway(bundle, bundle, '0.4.45'));
+});
+
+test('clients wait for the Gateway and a failed Web check stops Android', async () => {
+  const { publishClients } = await import('../lib/hermes-release-coverage.mjs');
+  const calls = [];
+  const steps = { gateway: () => calls.push('gateway'), web: () => calls.push('web'), android: () => calls.push('android') };
+  publishClients(steps);
+  assert.deepEqual(calls.splice(0), ['gateway', 'web', 'gateway', 'android']);
+  assert.throws(() => publishClients({ ...steps, web: () => { throw new Error('public mismatch'); } }));
+  assert.deepEqual(calls.splice(0), ['gateway']);
+  assert.throws(() => publishClients({ ...steps, gateway: () => { throw new Error('inactive'); } }));
+  assert.deepEqual(calls, []);
+  publishClients({ ...steps, gateway: undefined });
+  assert.deepEqual(calls, ['android', 'web']);
+});
