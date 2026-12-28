@@ -137,3 +137,8 @@ Desktop 配置是本机 JSON，字段为 receipt、dmg、notes-file、evidence-d
 及 ssh-target（user@host）。使用当前主线新包的验证回执。默认只读核验 DMG、签名和兼容证据。
 正式发布由官网内测入口完成上传与索引回读。多端无法原子发布，任一失败即停止，核实已生效的索引、
 标签与凭据后再决定后续范围，禁止直接重跑全批。
+
+PR #827 的会话分享官网边缘路由使用 `--website-transcript-edge`，同时传入 Web 和 Gateway 发布参数。
+此参数将官网纳入全量候选覆盖。按 `docs/TRANSCRIPT_LINKS.md` 部署并验证 Nginx 路由。
+组合入口切换 Web 后、继续 Android 发布前，从官网回读图表框架的完整文件与精确 CSP，并验证无效图表数据请求返回带隐私标头的 404。
+官网首页和其他静态产物的发布继续使用官网原有流程。

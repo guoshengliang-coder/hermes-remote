@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { candidateIdentity } from './missiongo-release-snapshot.mjs';
 
 const sha = /^[0-9a-f]{40}$/;
-const publishers = new Map([['android', 'android'], ['androidApp', 'android'], ['web', 'web'], ['gateway', 'gateway'], ['macosApp', 'macosApp']]);
+const publishers = new Map([['android', 'android'], ['androidApp', 'android'], ['web', 'web'], ['website', 'website'], ['gateway', 'gateway'], ['macosApp', 'macosApp']]);
 
 // loadBundleManifest has already validated the schema and the local archive hash.
 export function gatewaySource(bundle, head, version) {
@@ -16,6 +16,30 @@ export function verifyActiveGateway({ archivePath, ...expected }, active, public
   if (!isDeepStrictEqual(expected, active) || publicVersion !== expected.serverVersion) {
     throw new Error('Gateway publication has not been verified');
   }
+}
+
+export function verifyWebsiteChartFrame(headers, actual, expected, expectedPolicy) {
+  const policies = headers.split(/\r?\n/)
+    .filter(line => /^content-security-policy:/i.test(line))
+    .map(line => line.slice(line.indexOf(':') + 1).trim());
+  if (!actual.equals(expected) || !expectedPolicy || !isDeepStrictEqual(policies, [expectedPolicy])) {
+    throw new Error('Public website chart frame differs from the reviewed release');
+  }
+}
+
+export function verifyWebsiteChartRoute(headers, body) {
+  if (!/^HTTP\/\S+ 404(?: |\r?$)/m.test(headers) ||
+      !/^Referrer-Policy: no-referrer\r?$/im.test(headers) ||
+      !/^Cache-Control: private, no-store\r?$/im.test(headers) ||
+      JSON.parse(body)?.error?.code !== 'HR-SNAPSHOT-005') {
+    throw new Error('Public website chart route is not active with its privacy headers');
+  }
+}
+
+export function isTranscriptEdgeCandidate(candidate, repository) {
+  const ref = candidate.completion;
+  const url = ref?.kind === 'github' ? ref.url : !ref ? candidate.pullRequestUrl : undefined;
+  return url === repository + '/pull/827';
 }
 
 // R5-F1 is an independent deployment. Verify it again after the Web build and switch.
