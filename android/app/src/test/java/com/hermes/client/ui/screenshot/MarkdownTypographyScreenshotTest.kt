@@ -2,6 +2,7 @@ package com.hermes.client.ui.screenshot
 
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithText
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Rule
@@ -105,6 +106,59 @@ fun main() { println("hi") }
 正文里的图标 ![](https://example.com/mark.png) 也一样贴着这一行，后面继续写字。
 """.trimIndent()
 
+    @Test
+    @Config(qualifiers = "w676dp-h1400dp-320dpi")
+    fun wideReading() {
+        shot("markdown-reading-wide", """
+## 目前的完成情况
+
+分两个阶段。
+
+**第一阶段：视觉定稿**
+
+确认图表样式，检查明暗主题与文字层级。
+
+**第二阶段：组件化**
+
+将确认后的视觉标准落实到常用图表。
+
+| 能力 | 当前状态 |
+| --- | --- |
+| 图表设计基本规范 | 已建立 |
+| 内嵌尺寸与滚动控制 | 已改善 |
+| 自动化视觉验收 | 测试尚未完全固化 |
+
+~~~kotlin
+val total = listOf(12, 34).sum()
+~~~
+
+| 日期 | 数量 | 收入 | 成本 | 毛利 | 环比 |
+| --- | --- | --- | --- | --- | --- |
+| 周一 | 10 | 500 | 200 | 300 | 5% |
+""".trimIndent(), true)
+        fun bounds(text: String) = compose.onNodeWithText(text, substring = true, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val title = bounds("第一阶段")
+        val before = title.top - bounds("分两个阶段").bottom
+        val after = bounds("确认图表样式").top - title.bottom
+        org.junit.Assert.assertTrue("Heading must group with following prose", before > after)
+        val inset = compose.density.density * 16f
+        val left = title.left
+        org.junit.Assert.assertEquals("Status table edge", left, bounds("能力").left - inset, 1f)
+        org.junit.Assert.assertEquals("Code edge", left, bounds("kotlin").left - 12f * compose.density.density, 1f)
+        org.junit.Assert.assertTrue("Six columns may extend past prose", bounds("日期").left - inset < left)
+        val status = bounds("当前状态")
+        val width = compose.onRoot().fetchSemanticsNode().boundsInRoot.width
+        org.junit.Assert.assertTrue("Status column should follow the short labels", status.left / width in 0.32f..0.38f)
+    }
+
+    @Test fun narrowStatusGrid() = shot("markdown-status-grid-narrow", """
+| 能力 | 当前状态 |
+| --- | --- |
+| 主题适配 | 已实现 |
+| 自动化视觉验收 | 测试尚未完全固化，需要继续验证 |
+""".trimIndent(), false)
+
     @Test fun general() = shot("markdown-body", general, false)
     @Test fun generalDark() = shot("markdown-body-dark", general, true)
     @Test fun edges() = shot("markdown-body-edge-cases", edgeCases, false)
@@ -172,9 +226,14 @@ fun main() { println("hi") }
         }
         Thread.sleep(600)
         compose.waitForIdle()
+        // A missing 1dp column divider changes much less than 1% of the image.
+        val threshold = when (name) {
+            "markdown-reading-wide", "markdown-status-grid-narrow" -> 0.0001f
+            else -> 0.01f
+        }
         compose.onRoot().captureRoboImage(
             "screenshots/$name.png",
-            roborazziOptions = RoborazziOptions(compareOptions = RoborazziOptions.CompareOptions(changeThreshold = 0.01f)),
+            roborazziOptions = RoborazziOptions(compareOptions = RoborazziOptions.CompareOptions(changeThreshold = threshold)),
         )
     }
 }

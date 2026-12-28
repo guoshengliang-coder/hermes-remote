@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -136,6 +137,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.ContentScale
@@ -196,6 +198,7 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.style.TextDecoration
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.flavours.gfm.GFMElementTypes
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 
 data class ChatViewportAnchor(
@@ -2528,8 +2531,8 @@ internal fun AssistantMarkdownBlock(
         onDispose { viewport?.removeBlock(anchorKey) }
     }
     val body = MaterialTheme.typography.bodyLarge.copy(
-        fontSize = 17.sp,
-        lineHeight = 29.sp,
+        fontSize = 18.sp,
+        lineHeight = 30.sp,
         letterSpacing = 0.sp,
     )
     val linkStyles = hermesLinkStyles()
@@ -2561,13 +2564,10 @@ internal fun AssistantMarkdownBlock(
         typography = markdownTypography(
             h1 = MaterialTheme.typography.headlineSmall.copy(lineHeight = 34.sp),
             h2 = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, lineHeight = 32.sp),
-            h3 = MaterialTheme.typography.titleMedium.copy(fontSize = 18.5.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold),
-            // h4/h5/h6 used to fall back to titleMedium/titleSmall (16sp/13sp), i.e. a "level 5
-            // heading" rendered SMALLER than the 17sp body it introduced. A heading never sits
-            // below body size; below h4 the hierarchy is carried by weight, not by shrinking.
-            h4 = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
-            h5 = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold),
-            h6 = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold),
+            h3 = body.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
+            h4 = body.copy(lineHeight = 28.sp, fontWeight = FontWeight.Bold),
+            h5 = body.copy(lineHeight = 28.sp, fontWeight = FontWeight.Bold),
+            h6 = body.copy(lineHeight = 28.sp, fontWeight = FontWeight.Bold),
             text = body,
             paragraph = body,
             ordered = body,
@@ -2604,11 +2604,11 @@ private const val VIEWPORT_RESTORE_TOLERANCE_PX = 0.75f
 private val TURN_SPACING = 22.dp
 
 // Assistant body layout scale (DESIGN.md §5.4). Compose trims the half-leading above the first
-// line and below the last line of every Text, so the 29sp body lineHeight buys air INSIDE a
+// line and below the last line of every Text, so the 30sp body lineHeight buys air INSIDE a
 // paragraph or list item and none at all BETWEEN two of them. Before this scale existed, two
 // list items sat 11dp apart while two wrapped lines of ONE item sat 12.6dp apart — the item
 // boundary was weaker than the line boundary, which is what made numbered answers read as a wall.
-private val MD_BLOCK = 5.dp        // paragraph <-> paragraph (~17.6dp of visible white)
+private val MD_BLOCK = 5.dp        // base block gap, before paragraph-specific padding
 private val MD_LIST = 4.dp         // above/below a whole list; the item padding already
                                    // separates the group, so a big value here punches a hole
 private val MD_LIST_ITEM = 5.dp    // each side of an item -> ~17dp between items
@@ -2710,6 +2710,33 @@ private fun copyToClipboard(
     }
 }
 
+private val READING_WIDTH = 612.dp
+
+internal fun readingTableWidth(table: ASTNode): Dp {
+    val header = table.children.firstOrNull { it.type == GFMElementTypes.HEADER }
+    val count = header?.children?.count { it.type == GFMTokenTypes.CELL } ?: 0
+    return maxOf(READING_WIDTH, CHAT_TABLE_CELL_WIDTH * count)
+}
+
+@Composable
+private fun ReadingColumn(
+    node: ASTNode,
+    modifier: Modifier = Modifier,
+    maxWidth: Dp = READING_WIDTH,
+    content: @Composable () -> Unit,
+) {
+    val frame = if (node.parent?.type == MarkdownElementTypes.MARKDOWN_FILE) {
+        Modifier.fillMaxWidth().wrapContentWidth().widthIn(max = maxWidth).fillMaxWidth()
+    } else Modifier
+    Column(frame.then(modifier)) { content() }
+}
+
+// The streaming parser can give each paragraph its own root. Split the gap across
+// both neighbours so a newly appended paragraph never needs to restyle its predecessor.
+internal fun standaloneEmphasis(node: ASTNode): Boolean =
+    node.parent?.type == MarkdownElementTypes.MARKDOWN_FILE &&
+        node.children.singleOrNull()?.type == MarkdownElementTypes.STRONG
+
 /**
  * Markdown component set that renders code blocks/fences with a copy button. The library's fence
  * renderer already extracts the clean code text and hands it to this block, so we just overlay a
@@ -2720,20 +2747,33 @@ private fun chatMarkdownComponents(
     anchorPrefix: String,
 ): MarkdownComponents =
     markdownComponents(
-        paragraph = { m -> SearchableMarkdownText(m.content, m.node, m.typography.paragraph) },
+        paragraph = { m ->
+            val spacing = when {
+                m.node.parent?.type != MarkdownElementTypes.MARKDOWN_FILE -> Modifier
+                standaloneEmphasis(m.node) -> Modifier.padding(top = 12.dp, bottom = 2.dp)
+                else -> Modifier.padding(vertical = 6.dp)
+            }
+            ReadingColumn(m.node, spacing) {
+                SearchableMarkdownText(m.content, m.node, m.typography.paragraph)
+            }
+        },
         text = { m -> SearchableMarkdownText(m.content, m.node, m.typography.text) },
-        heading5 = { m -> SearchableMarkdownHeader(m.content, m.node, m.typography.h5) },
-        heading6 = { m -> SearchableMarkdownHeader(m.content, m.node, m.typography.h6) },
-        setextHeading1 = { m -> SearchableMarkdownHeader(m.content, m.node, m.typography.h1, setext = true) },
-        setextHeading2 = { m -> SearchableMarkdownHeader(m.content, m.node, m.typography.h2, setext = true) },
+        heading5 = { m -> ReadingColumn(m.node) { SearchableMarkdownHeader(m.content, m.node, m.typography.h5) } },
+        heading6 = { m -> ReadingColumn(m.node) { SearchableMarkdownHeader(m.content, m.node, m.typography.h6) } },
+        setextHeading1 = { m -> ReadingColumn(m.node) { SearchableMarkdownHeader(m.content, m.node, m.typography.h1, setext = true) } },
+        setextHeading2 = { m -> ReadingColumn(m.node) { SearchableMarkdownHeader(m.content, m.node, m.typography.h2, setext = true) } },
         codeFence = { m ->
-            MarkdownCodeFence(m.content, m.node, style = m.typography.code) { code, language, style ->
-                CodeWithCopy(code, language, style)
+            ReadingColumn(m.node) {
+                MarkdownCodeFence(m.content, m.node, style = m.typography.code) { code, language, style ->
+                    CodeWithCopy(code, language, style)
+                }
             }
         },
         codeBlock = { m ->
-            MarkdownCodeBlock(m.content, m.node, style = m.typography.code) { code, language, style ->
-                CodeWithCopy(code, language, style)
+            ReadingColumn(m.node) {
+                MarkdownCodeBlock(m.content, m.node, style = m.typography.code) { code, language, style ->
+                    CodeWithCopy(code, language, style)
+                }
             }
         },
         // Section headings get breathing room above so long answers read in visual chapters
@@ -2741,22 +2781,22 @@ private fun chatMarkdownComponents(
         // space BELOW matters just as much — without it a heading reads as the paragraph's first
         // line rather than as its title.
         heading1 = { m ->
-            Column(Modifier.padding(top = MD_H1_TOP, bottom = MD_H_BOTTOM_LARGE)) {
+            ReadingColumn(m.node, Modifier.padding(top = MD_H1_TOP, bottom = MD_H_BOTTOM_LARGE)) {
                 SearchableMarkdownHeader(m.content, m.node, m.typography.h1)
             }
         },
         heading2 = { m ->
-            Column(Modifier.padding(top = MD_H2_TOP, bottom = MD_H_BOTTOM_LARGE)) {
+            ReadingColumn(m.node, Modifier.padding(top = MD_H2_TOP, bottom = MD_H_BOTTOM_LARGE)) {
                 SearchableMarkdownHeader(m.content, m.node, m.typography.h2)
             }
         },
         heading3 = { m ->
-            Column(Modifier.padding(top = MD_H3_TOP, bottom = MD_H_BOTTOM_SMALL)) {
+            ReadingColumn(m.node, Modifier.padding(top = MD_H3_TOP, bottom = MD_H_BOTTOM_SMALL)) {
                 SearchableMarkdownHeader(m.content, m.node, m.typography.h3)
             }
         },
         heading4 = { m ->
-            Column(Modifier.padding(top = MD_H4_TOP, bottom = MD_H_BOTTOM_SMALL)) {
+            ReadingColumn(m.node, Modifier.padding(top = MD_H4_TOP, bottom = MD_H_BOTTOM_SMALL)) {
                 SearchableMarkdownHeader(m.content, m.node, m.typography.h4)
             }
         },
@@ -2765,12 +2805,14 @@ private fun chatMarkdownComponents(
         orderedList = { m ->
             // markerModifier is not a composable lambda, so resolve the scaled width out here.
             val markerWidth = with(LocalDensity.current) { MD_MARKER_WIDTH.toDp() }
-            com.mikepenz.markdown.compose.elements.MarkdownOrderedList(
-                content = m.content,
-                node = m.node,
-                depth = m.listDepth,
-                markerModifier = { Modifier.widthIn(min = markerWidth) },
-            )
+            ReadingColumn(m.node) {
+                com.mikepenz.markdown.compose.elements.MarkdownOrderedList(
+                    content = m.content,
+                    node = m.node,
+                    depth = m.listDepth,
+                    markerModifier = { Modifier.widthIn(min = markerWidth) },
+                )
+            }
         },
         // Same fixed column for bullets, so ordered and unordered lists share one text edge.
         // Rebuilt on MarkdownListItems rather than MarkdownBulletList because the latter hangs
@@ -2778,13 +2820,15 @@ private fun chatMarkdownComponents(
         // lifted every bullet off its own first baseline.
         unorderedList = { m ->
             val markerWidth = with(LocalDensity.current) { MD_MARKER_WIDTH.toDp() }
-            com.mikepenz.markdown.compose.elements.MarkdownListItems(
-                content = m.content,
-                node = m.node,
-                depth = m.listDepth,
-                markerModifier = { Modifier.widthIn(min = markerWidth) },
-            ) { _, _, _ ->
-                MarkdownBullet(m.listDepth, m.typography.bullet)
+            ReadingColumn(m.node) {
+                com.mikepenz.markdown.compose.elements.MarkdownListItems(
+                    content = m.content,
+                    node = m.node,
+                    depth = m.listDepth,
+                    markerModifier = { Modifier.widthIn(min = markerWidth) },
+                ) { _, _, _ ->
+                    MarkdownBullet(m.listDepth, m.typography.bullet)
+                }
             }
         },
         // Passing a custom component set drops the M3 checkbox that m3 Markdown() injects by
@@ -2800,7 +2844,7 @@ private fun chatMarkdownComponents(
         // Without an outer margin a quote sat 10.7dp under its paragraph — closer than two
         // wrapped lines of that paragraph, so it read as a continuation rather than an aside.
         blockQuote = { m ->
-            Column(Modifier.padding(vertical = MD_QUOTE_GAP)) {
+            ReadingColumn(m.node, Modifier.padding(vertical = MD_QUOTE_GAP)) {
                 com.mikepenz.markdown.compose.elements.MarkdownBlockQuote(m.content, m.node)
             }
         },
@@ -2811,13 +2855,16 @@ private fun chatMarkdownComponents(
             val raw = remember(m.content, m.node) {
                 m.content.substring(m.node.startOffset, m.node.endOffset)
             }
-            ChatTableCard(raw = raw, chartIdentity = "$anchorPrefix:table:${m.node.startOffset}", onOpenFullscreen = { onOpenTableFullscreen(raw) }) {
-                StyledMarkdownTable(
-                    m.content,
-                    m.node,
-                    m.typography.table,
-                    anchorPrefix = "$anchorPrefix:table:${m.node.startOffset}",
-                )
+            ReadingColumn(m.node, maxWidth = readingTableWidth(m.node)) {
+                ChatTableCard(raw = raw, chartIdentity = "$anchorPrefix:table:${m.node.startOffset}", onOpenFullscreen = { onOpenTableFullscreen(raw) }) {
+                    StyledMarkdownTable(
+                        m.content,
+                        m.node,
+                        m.typography.table,
+                        chat = true,
+                        anchorPrefix = "$anchorPrefix:table:${m.node.startOffset}",
+                    )
+                }
             }
         },
     )
@@ -2850,65 +2897,75 @@ private fun StyledMarkdownTable(
     node: org.intellij.markdown.ast.ASTNode,
     style: TextStyle,
     anchorPrefix: String? = null,
+    chat: Boolean = false,
 ) {
-    // Faint full grid (WorkBuddy-style): light enough to stay quiet, present enough that a
-    // wrapped multi-line cell reads unambiguously as one column.
+    val labelLength = remember(content, node, chat) { if (chat) statusLabelLength(content, node) else null }
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-    fun Modifier.tableGrid(cells: Int, drawTop: Boolean = false): Modifier = drawBehind {
+    fun Modifier.tableGrid(cells: Int, first: Float?): Modifier = drawBehind {
         val stroke = 1.dp.toPx()
-        if (drawTop) drawLine(gridColor, Offset(0f, 0f), Offset(size.width, 0f), stroke)
         drawLine(gridColor, Offset(0f, size.height), Offset(size.width, size.height), stroke)
-        if (cells > 1) {
-            val cellWidth = size.width / cells
-            for (i in 1 until cells) {
-                val x = cellWidth * i
-                drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), stroke)
-            }
+        for (i in 1 until cells) {
+            val fraction = first ?: (i.toFloat() / cells)
+            val x = size.width * if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) {
+                1f - fraction
+            } else fraction
+            drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), stroke)
         }
     }
     fun cellCount(rowNode: org.intellij.markdown.ast.ASTNode): Int =
         rowNode.children.count { it.type == org.intellij.markdown.flavours.gfm.GFMTokenTypes.CELL }.coerceAtLeast(1)
-    com.mikepenz.markdown.compose.elements.MarkdownTable(
-        content,
-        node,
-        style = style,
-        headerBlock = { c, header, tableWidth, s ->
-            SemanticAnchorBox(
-                anchorKey = anchorPrefix?.let { "$it:header:${header.startOffset}" },
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
-                    .tableGrid(cellCount(header)),
-            ) {
-                if (LocalChatSearch.current != null) {
-                    SearchableMarkdownTableRow(c, header, tableWidth, s.copy(fontWeight = FontWeight.Bold), header = true)
-                } else com.mikepenz.markdown.compose.elements.MarkdownTableHeader(
-                    c,
-                    header,
-                    tableWidth,
-                    s.copy(fontWeight = FontWeight.SemiBold),
-                    // Library default is maxLines = 1 + ellipsis, which silently truncated
-                    // real cell content on device. Wrap instead.
-                    maxLines = Int.MAX_VALUE,
-                )
-            }
-        },
-        rowBlock = { c, row, tableWidth, s ->
-            SemanticAnchorBox(
-                anchorKey = anchorPrefix?.let { "$it:row:${row.startOffset}" },
-                modifier = Modifier.tableGrid(cellCount(row)),
-            ) {
-                if (LocalChatSearch.current != null) {
-                    SearchableMarkdownTableRow(c, row, tableWidth, s)
-                } else com.mikepenz.markdown.compose.elements.MarkdownTableRow(
-                    c,
-                    row,
-                    tableWidth,
-                    s,
-                    maxLines = Int.MAX_VALUE,
-                )
-            }
-        },
-    )
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val available = if (constraints.hasBoundedWidth) maxWidth else 0.dp
+        // Both the cell weights and the grid use this one boundary, including at large font scales.
+        val first = labelLength?.let {
+            val labelWidth = with(LocalDensity.current) { style.fontSize.toDp() * it }
+            statusColumnFraction(available.value, labelWidth.value)
+        }
+        com.mikepenz.markdown.compose.elements.MarkdownTable(
+            content,
+            node,
+            style = style,
+            headerBlock = { c, header, tableWidth, s ->
+                SemanticAnchorBox(
+                    anchorKey = anchorPrefix?.let { "$it:header:${header.startOffset}" },
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                        .tableGrid(cellCount(header), first),
+                ) {
+                    if (chat) {
+                        SearchableMarkdownTableRow(
+                            c, header, available, tableWidth, s.copy(fontWeight = FontWeight.SemiBold),
+                            header = true, first = first,
+                        )
+                    } else com.mikepenz.markdown.compose.elements.MarkdownTableHeader(
+                        c,
+                        header,
+                        tableWidth,
+                        s.copy(fontWeight = FontWeight.SemiBold),
+                        // Library default is maxLines = 1 + ellipsis, which silently truncated
+                        // real cell content on device. Wrap instead.
+                        maxLines = Int.MAX_VALUE,
+                    )
+                }
+            },
+            rowBlock = { c, row, tableWidth, s ->
+                SemanticAnchorBox(
+                    anchorKey = anchorPrefix?.let { "$it:row:${row.startOffset}" },
+                    modifier = Modifier.tableGrid(cellCount(row), first),
+                ) {
+                    if (chat) {
+                        SearchableMarkdownTableRow(c, row, available, tableWidth, s, first = first)
+                    } else com.mikepenz.markdown.compose.elements.MarkdownTableRow(
+                        c,
+                        row,
+                        tableWidth,
+                        s,
+                        maxLines = Int.MAX_VALUE,
+                    )
+                }
+            },
+        )
+    }
 }
 
 /** A zero-style semantic landmark; table rows give cross-width restores line-sized precision. */
@@ -2940,7 +2997,7 @@ internal fun StyledMarkdownTableSample(raw: String) {
         modifier = Modifier.fillMaxWidth(),
         typography = markdownTypography(textLink = hermesLinkStyles(), table = hermesTableTextStyle()),
         components = markdownComponents(
-            table = { m -> StyledMarkdownTable(m.content, m.node, m.typography.table) },
+            table = { m -> StyledMarkdownTable(m.content, m.node, m.typography.table, chat = true) },
         ),
         dimens = markdownDimens(tableCellWidth = CHAT_TABLE_CELL_WIDTH, tableCellPadding = CHAT_TABLE_CELL_PADDING),
     )

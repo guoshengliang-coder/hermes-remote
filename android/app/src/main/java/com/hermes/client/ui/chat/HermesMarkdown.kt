@@ -220,12 +220,12 @@ private fun rememberHermesAnnotator(highlightSearch: Boolean, searchRangeOffset:
     }
 }
 
-/** Table body type. The export sets a looser line because it also sets a wider cell. */
+/** Table body type. Preserve fullscreen and export metrics. */
 @Composable
 internal fun hermesTableTextStyle(exportScale: Boolean = false): TextStyle =
     MaterialTheme.typography.bodyMedium.copy(
-        fontSize = 15.sp,
-        lineHeight = if (exportScale) 24.sp else 23.sp,
+        fontSize = if (exportScale) 15.sp else 17.sp,
+        lineHeight = 24.sp,
     )
 
 internal const val MARKDOWN_LINK_ICON_TAG = "hermes-link-icon"
@@ -233,7 +233,7 @@ internal const val MARKDOWN_GITHUB_ICON_TAG = "hermes-github-icon"
 
 /** Table geometry in the conversation, and in the component gallery that mirrors it. */
 internal val CHAT_TABLE_CELL_WIDTH = 110.dp
-internal val CHAT_TABLE_CELL_PADDING = 8.dp
+internal val CHAT_TABLE_CELL_PADDING = 10.dp
 
-/** Roomier, because the fullscreen dialog and the PNG export both have the width to spare. */
+/** Shared because the fullscreen dialog and the PNG export both have the width to spare. */
 internal val EXPORT_TABLE_CELL_PADDING = 10.dp

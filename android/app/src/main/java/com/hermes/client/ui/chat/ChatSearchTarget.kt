@@ -1,8 +1,8 @@
 package com.hermes.client.ui.chat
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
@@ -15,17 +15,23 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mikepenz.markdown.annotator.annotatorSettings
 import com.mikepenz.markdown.annotator.buildMarkdownAnnotatedString
 import com.mikepenz.markdown.compose.LocalMarkdownExtendedSpans
 import com.mikepenz.markdown.compose.elements.MarkdownText
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.flavours.gfm.GFMElementTypes
+import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 
 internal const val SEARCH_FOCUS_TAG = "hr-search-focus"
 
@@ -101,28 +107,59 @@ internal fun SearchableMarkdownHeader(content: String, node: ASTNode, style: Tex
     SearchableMarkdownText(content, child, style, Modifier.semantics { heading() })
 }
 
-/** Same table cell widths/padding and accessibility indices as the normal renderer. */
+// Only compact status tables use adaptive weights. Never infer status from arbitrary data.
+internal fun statusLabelLength(content: String, table: ASTNode): Int? {
+    var longest = 0
+    var status = false
+    for (row in table.children) {
+        if (row.type != GFMElementTypes.HEADER && row.type != GFMElementTypes.ROW) continue
+        val cells = row.children.filter { it.type == GFMTokenTypes.CELL }
+        if (cells.size != 2) return null
+        fun value(i: Int) = content.substring(cells[i].startOffset, cells[i].endOffset).trim()
+        longest = maxOf(longest, value(0).length)
+        if (row.type == GFMElementTypes.HEADER) {
+            val title = value(1).trim('*')
+            status = title.endsWith("状态") || title.equals("status", ignoreCase = true)
+        }
+    }
+    return longest.takeIf { status && it in 1..12 }
+}
+
+internal fun statusColumnFraction(width: Float, labelWidth: Float): Float =
+    if (width < 560f) 0.5f else ((labelWidth + 36f) / width).coerceIn(0.32f, 0.5f)
+
+// Horizontal scrolling changes content width, never the viewport used for padding.
+internal class ChatTableMetrics(available: Dp, minimum: Dp) {
+    val width = maxOf(available, minimum)
+    val padding = if (available >= 560.dp) 16.dp else CHAT_TABLE_CELL_PADDING
+}
+
+/** One layout for chat, search highlights and the component gallery. */
 @Composable
 internal fun SearchableMarkdownTableRow(
     content: String,
     node: ASTNode,
-    width: androidx.compose.ui.unit.Dp,
+    available: Dp,
+    minimum: Dp,
     style: TextStyle,
     header: Boolean = false,
+    first: Float? = null,
 ) {
-    val padding = com.mikepenz.markdown.compose.LocalMarkdownDimens.current.tableCellPadding
+    val metrics = ChatTableMetrics(available, minimum)
     val row = if (header) 0 else com.mikepenz.markdown.compose.elements.LocalTableRowIndex.current
     androidx.compose.foundation.layout.Row(
-        modifier = Modifier.widthIn(min = width),
+        modifier = Modifier.widthIn(min = metrics.width).heightIn(min = 46.dp),
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
     ) {
-        node.children.filter { it.type == org.intellij.markdown.flavours.gfm.GFMTokenTypes.CELL }
+        node.children.filter { it.type == GFMTokenTypes.CELL }
             .forEachIndexed { column, cell ->
                 androidx.compose.foundation.layout.Column(
-                    Modifier.padding(padding).weight(1f).semantics {
-                        if (header) heading()
-                        collectionItemInfo = androidx.compose.ui.semantics.CollectionItemInfo(row, 1, column, 1)
-                    },
+                    Modifier.weight(if (first == null) 1f else if (column == 0) first else 1f - first)
+                        .padding(horizontal = metrics.padding, vertical = 11.dp)
+                        .semantics {
+                            if (header) heading()
+                            collectionItemInfo = androidx.compose.ui.semantics.CollectionItemInfo(row, 1, column, 1)
+                        },
                 ) { SearchableMarkdownText(content, cell, style) }
             }
     }
