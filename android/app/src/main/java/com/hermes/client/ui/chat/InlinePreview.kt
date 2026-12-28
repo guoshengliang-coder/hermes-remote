@@ -866,7 +866,10 @@ internal fun InlinePreviewFullscreenDialog(path: String, host: InlinePreviewHost
         }
         Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout).testTag("inline-preview-fullscreen")) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().testTag("inline-preview-toolbar").padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     TextButton(onClick = { close() }) { Text(localized(language, "关闭", "Close")) }
                     Text(
                         target.name,
@@ -903,7 +906,7 @@ internal fun InlinePreviewFullscreenDialog(path: String, host: InlinePreviewHost
                         onHeight = {},
                         onFailure = { host.renderFailed(path, it) },
                         onLink = host.openLink,
-                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        modifier = Modifier.fillMaxWidth().weight(1f).padding(12.dp),
                     )
                     else -> PreviewPlaceholder(Modifier.fillMaxWidth().weight(1f))
                 }
