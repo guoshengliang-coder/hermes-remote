@@ -5,6 +5,9 @@ import com.hermes.client.data.repository.PinStore
 import com.hermes.client.data.repository.ProfileManager
 import com.hermes.client.data.repository.SessionRepository
 import com.hermes.client.data.progress.SessionRuntimeStore
+import com.hermes.client.data.progress.SessionRuntimeKey
+import com.hermes.client.data.progress.SessionRuntime
+import com.hermes.client.data.progress.SessionRunPhase
 import com.hermes.client.domain.Session
 import com.hermes.client.ui.cron.CronSnapshots
 import com.hermes.client.ui.cron.CronViewModel
@@ -117,6 +120,17 @@ class SessionsViewModelTest {
     // showed every other tenant's projects.
     // HG-41. null is the first-frame gate, exactly as pinnedTokens is: the list must not render
     // before the markers are known, or rows visibly change under the user.
+    @Test fun listNeverBorrowsWaitingStateFromAnotherRoleOrDevice() = runTest {
+        val vm = buildVm()
+        val row = session("same", "work", "work").copy(deviceId = "mac")
+        val key = SessionRuntimeKey("personal", "same", "mac")
+        val waiting = SessionRuntime(key, phase = SessionRunPhase.WAITING_APPROVAL)
+        val values = mapOf(key to waiting)
+        assertNull(vm.runtimeFor(row, values))
+        assertNull(vm.runtimeFor(row.copy(profile = "personal", deviceId = null), values))
+        assertEquals(waiting, vm.runtimeFor(row.copy(profile = "personal"), values))
+    }
+
     @Test fun startupSnapshotSkipsOnlyFirstVisibleListRefresh() = runTest {
         every { sessionRepo.consumeStartupList() } returns true
         every { sessionRepo.cachedAllProfiles() } returns listOf(session("cached", "Cached"))

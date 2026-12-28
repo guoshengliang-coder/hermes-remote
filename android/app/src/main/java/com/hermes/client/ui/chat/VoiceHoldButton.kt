@@ -137,6 +137,7 @@ internal fun VoiceComposerBar(
     onRelease: (VoiceReleaseAction) -> Unit,
     onAdd: () -> Unit,
     onStop: () -> Unit,
+    showRemoteStop: Boolean = false,
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
@@ -171,6 +172,7 @@ internal fun VoiceComposerBar(
                     modifier = Modifier.size(28.dp),
                 )
             }
+            if (showRemoteStop) RemoteStopIndicator(language)
         }
     }
 }
