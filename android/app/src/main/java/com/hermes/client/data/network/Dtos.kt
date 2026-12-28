@@ -53,6 +53,8 @@ import kotlinx.serialization.json.contentOrNull
      * silent no-op behind HG-250. Null when an older Hermes omits it; callers then send 0.
      */
     @SerialName("runtime_revision") val runtimeRevision: Int? = null,
+    val pinned: Boolean? = null,
+    @SerialName("_lineage_root_id") val lineageRootId: String? = null,
 )
 @Serializable data class SessionListDto(val sessions: List<SessionDto> = emptyList())
 

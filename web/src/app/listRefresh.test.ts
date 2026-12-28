@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayHttpError } from "../api/gateway";
 import { cancelSessionLoads, loadSessions } from "../ui/SessionList";
-import { createListRefresher, LIST_REFRESH_DEBOUNCE_MS } from "./listRefresh";
+import { watchPinChanges, createListRefresher, LIST_REFRESH_DEBOUNCE_MS } from "./listRefresh";
 
 // HG-104: the session list is refetched on inbox-cursor moves through a debounced, single-flight
 // refresher, never while the page is hidden.
@@ -22,6 +22,26 @@ function deferredRun() {
 describe("createListRefresher", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  it("polls every 15s when visible and recovers from offline backoff", () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const run = vi.fn();
+    const stop = watchPinChanges(run, false);
+    vi.advanceTimersByTime(15000);
+    expect(run).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    vi.advanceTimersByTime(15000);
+    expect(run).toHaveBeenCalledTimes(1);
+    stop();
+    const recover = watchPinChanges(run, true);
+    vi.advanceTimersByTime(59000);
+    expect(run).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event("online"));
+    vi.advanceTimersByTime(1000);
+    expect(run).toHaveBeenCalledTimes(3);
+    recover();
+    visibility.mockRestore();
+  });
 
   it("coalesces a burst of cursor moves into one trailing request", async () => {
     const { run } = deferredRun();
@@ -125,6 +145,23 @@ describe("createListRefresher", () => {
 });
 
 describe("loadSessions", () => {
+  it("does not issue a queued post-write read after logout", async () => {
+    const deviceApi = vi.fn().mockResolvedValue({sessions:[]});
+    const client = {deviceApi} as unknown as Parameters<typeof loadSessions>[0];
+    const old = loadSessions(client, "mac");
+    const readback = loadSessions(client, "mac", {afterMutation:true});
+    cancelSessionLoads(client);
+    await old;
+    await expect(readback).rejects.toThrow();
+    expect(deviceApi).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects partial profile responses instead of publishing false unpins", async () => {
+    const deviceApi = vi.fn().mockResolvedValue({sessions:[], errors:["profile unavailable"]});
+    const client = {deviceApi} as unknown as Parameters<typeof loadSessions>[0];
+    await expect(loadSessions(client, "mac")).rejects.toThrow();
+  });
+
   it("a cold retry aborts and replaces the old request; its late settlement cannot remove the new flight", async () => {
     const resolvers: ((body: unknown) => void)[] = [];
     const signals: AbortSignal[] = [];

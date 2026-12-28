@@ -126,7 +126,6 @@ class SearchViewModel @Inject constructor(
     private val sessions: SessionRepository,
     private val profileManager: ProfileManager,
     projectPrefs: ProjectPrefsStore,
-    pinStore: com.hermes.client.data.repository.PinStore,
     private val recentStore: RecentSearchesStore,
     private val accountSessions: AccountSessionManager? = null,
     private val chat: ChatRepository? = null,
@@ -143,10 +142,6 @@ class SearchViewModel @Inject constructor(
     /** Gateway launch directory (the default project) so result sublines fold it correctly. */
     val defaultProjectPath: StateFlow<String?> =
         projectPrefs.defaultProjectPath.stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    /** Device-local pins, so title-match rows can carry the subline pin marker (DESIGN.md §5.2). */
-    val pinnedTokens: StateFlow<Set<String>> =
-        pinStore.pinned.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptySet())
 
     /** The live or archived session a message hit belongs to (null when it is not in scope). */
     fun sessionFor(sessionId: String, profile: String? = profileManager.active.value): Session? =
@@ -362,7 +357,6 @@ fun SearchScreen(
         } else messageResults,
     )
     val defaultProjectPath by vm.defaultProjectPath.collectAsStateWithLifecycle()
-    val pinnedTokens by vm.pinnedTokens.collectAsStateWithLifecycle()
     val focus = remember { FocusRequester() }
     val nowMs = remember(state.messages) { System.currentTimeMillis() }
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -440,11 +434,7 @@ fun SearchScreen(
                             match = m,
                             query = query,
                             defaultProjectPath = defaultProjectPath,
-                            pinned = com.hermes.client.data.repository.PinStore.token(
-                                m.session.profile,
-                                m.session.id,
-                                m.session.deviceId,
-                            ) in pinnedTokens,
+                            pinned = m.session.pinned ?: m.session.previouslyPinned,
                             onClick = { openExisting(m.session) },
                         )
                         HorizontalDivider()

@@ -40,9 +40,6 @@ class SearchViewModelTest {
         every { it.recent(any()) } returns recentFlow
     }
 
-    private val pinStore = mockk<com.hermes.client.data.repository.PinStore>(relaxed = true).also {
-        every { it.pinned } returns kotlinx.coroutines.flow.flowOf(emptySet())
-    }
 
     @Before fun setUp() {
         Dispatchers.setMain(StandardTestDispatcher())
@@ -59,7 +56,7 @@ class SearchViewModelTest {
     )
 
     private fun vm(saved: SavedStateHandle = SavedStateHandle()) =
-        SearchViewModel(saved, sessionRepo, profileManager, projectPrefs, pinStore, recentStore)
+        SearchViewModel(saved, sessionRepo, profileManager, projectPrefs, recentStore)
 
     private val debounce = SearchViewModel.DEBOUNCE_MS + 50
 

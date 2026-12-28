@@ -1,5 +1,20 @@
 # Hermes upstream contract
 
+## HG-296 · Official session pins
+
+On Hermes v1.0.8 (a6a705983d7), the profile list returns an optional boolean `pinned`.
+A missing value is unknown. Use `_lineage_root_id` when present and otherwise the stored id,
+as in the official Desktop sessionPinId. The ordinary conversation still opens on its tip.
+GET /api/sessions/{id}/mutation-snapshot?profile=… must return the exact session_id, exists=true
+and nonnegative integer runtime_revision and runtime_generation. PATCH the same id with profile,
+pinned, request_id and both expected counters. Require ok=true, matching session_id and boolean
+pinned, then re-read the list. Never send an unfenced fallback. An uncertain outcome triggers a
+read only. For a known pinned row, after confirmed archive, verify it is still archived after
+taking a new snapshot before clearing a retained flag. The two actions are not atomic.
+A stale restore/edit can conflict and needs inspection. Keep the gateway pin shape separate.
+Validate with docs/SMOKE_TEST.md after upgrades. Deployment is separate, Gateway before Web.
+
+
 HG-258 keeps the HG-257 upstream surface unchanged. The exact-combination gate binds the isolated
 real-upstream results to an exact Hermes commit, verified app build and signed Node/Connector
 content. Missing/failed semantic checks refuse evidence. This does not certify future Hermes,
@@ -273,7 +288,7 @@ profile, then merged/sorted/windowed. `total` may count hidden rows not returned
 Server pins can be appended beyond `limit`; advance by the requested/echoed width, never by
 the returned row count. Optional `offset`/`limit` echoes are validated when present. Per-profile
 `errors` may be objects or legacy strings; either means the list is incomplete. Android reads
-all filtered pages atomically, preserving existing local pins and the previous complete cache
+all filtered pages atomically, preserving server pin flags and the previous complete cache
 on failure; its safety guard fails visibly rather than publishing a truncated success. The
 independent activity feed remains cron-inclusive. No new route or server behavior is required.
 

@@ -153,35 +153,16 @@ class SessionsViewModel @Inject constructor(
         if (!profileManager.switchTo(name)) _switchFailed.value = name
     }
 
-    /**
-     * Raw pinned tokens ("<profile>/<sessionId>", device-local). The list spans all profiles, so
-     * the UI must test each session against its OWN profile token — not the active profile — or a
-     * pin made in another profile would vanish. Pins do not sync to desktop (no gateway pin API).
-     *
-     * **null means "not read yet", and the list must not render until it resolves** (HG-11). With
-     * an `emptySet()` seed the first frame drew a list with no 已置顶 section; the pins then landed
-     * a beat later and that whole section was INSERTED at the top of a LazyColumn that anchors on
-     * the row already in view — so the section, and the pinned rows with it, ended up above the
-     * viewport. The user had to scroll back up to find pins they had every reason to think were
-     * lost. Reading a DataStore is cheap next to the network round trip the list already waits on,
-     * so gating the first frame on it costs nothing visible.
-     *
-     * A pin store that cannot be read degrades to "no pins" rather than hanging that gate forever.
-     */
-    val pinnedTokens: StateFlow<Set<String>?> =
-        pinStore.pinned
-            .catch { emit(emptySet()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    private val retiredPins = MutableStateFlow(emptySet<String>())
+    val legacyPins = kotlinx.coroutines.flow.combine(pinStore.pinned.catch { emit(emptySet()) }, retiredPins) {
+        tokens, retired -> tokens - retired
+    }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+    val pinDeviceId get() = accountSessions?.session?.value?.selectedDeviceId
+    val pinDeviceName get() = accountSessions?.session?.value?.selectedDeviceName
+    private val updatingPins = MutableStateFlow(false)
+    val pinBusy = updatingPins.asStateFlow()
 
-    /** True if [session] is pinned, keyed by the session's own profile. Unread pins pin nothing. */
-    fun isPinned(session: Session, tokens: Set<String>? = pinnedTokens.value): Boolean =
-        PinStore.token(session.profile, session.id, session.deviceId) in tokens.orEmpty()
-
-    /**
-     * Conversations holding unsent composer text (HG-41). Same shape and the same `null` gate as
-     * [pinnedTokens], and for the same reason: a marker that arrives a frame after the rows do is
-     * a list that visibly changes under the user's eyes.
-     */
     val draftTokens: StateFlow<Set<String>?> =
         draftStore.tokens
             .catch { emit(emptySet()) }
@@ -324,6 +305,8 @@ class SessionsViewModel @Inject constructor(
      * A counter rather than a flag: pinning twice in a row must reveal twice.
      */
     private val _pinRevealRequests = MutableStateFlow(0L)
+    var pinRevealTarget: Session? = null
+        private set
     val pinRevealRequests: StateFlow<Long> = _pinRevealRequests.asStateFlow()
 
     /** Persisted view mode (Sessions flat list vs the gateway project tree). */
@@ -692,7 +675,7 @@ class SessionsViewModel @Inject constructor(
                     return@collect
                 }
                 val shouldRefresh = when (event.type) {
-                    "session.title", "message.complete", "error", "gateway.ready" -> true
+                    "session.updated", "session.title", "message.complete", "error", "gateway.ready" -> true
                     // Upstream's list-level broadcast: the list is what it is about, so this screen
                     // is exactly who should listen. It was absent from this table and carries no
                     // session id, so nothing anywhere acted on it — the list went stale while
@@ -1103,13 +1086,88 @@ class SessionsViewModel @Inject constructor(
         return null
     }
 
-    /** Pin/unpin keyed by the session's OWN profile, so it works regardless of the active one. */
-    fun togglePin(session: Session) = viewModelScope.launch {
-        // Pinning lifts the row into a section above wherever the reader is standing; without the
-        // reveal it simply vanishes from under their finger (HG-11). Unpinning moves it back down
-        // into its recency group, which needs no chase.
-        if (pinStore.toggle(PinStore.token(session.profile, session.id, session.deviceId))) {
-            _pinRevealRequests.value += 1
+    /** Background checks do not trigger runtime probes or replace a warm list with a spinner. */
+    suspend fun checkPins(bots: Boolean): Boolean {
+        val scope = roleFilterScope()
+        return try {
+            val rows = if (bots) sessions.botSessions() else sessions.listAllProfiles()
+            if (scope != roleFilterScope()) return false
+            val state = _state.value
+            _state.value = if (bots) state.copy(botSessions = rows, botError = null)
+                else state.copy(sessions = rows, error = null)
+            true
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun togglePin(session: Session) = applyPins(listOf(session), null)
+
+    fun importPins(rows: List<Session>, selected: Set<String>) = applyPins(rows, selected)
+
+    private fun applyPins(rows: List<Session>, selected: Set<String>?) = viewModelScope.launch {
+        if (!updatingPins.compareAndSet(false, true)) return@launch
+        val scope = roleFilterScope()
+        val login = accountSessions?.session?.value?.modelSyncGeneration
+        fun currentOwner() = scope == roleFilterScope() && login == accountSessions?.session?.value?.modelSyncGeneration
+        var failed = false
+        var storageFailed = false
+        var reveal = false
+        val confirmations = mutableListOf<Pair<Session, Boolean>>()
+        try {
+            for (row in rows) {
+                if (!currentOwner()) return@launch
+                val key = PinStore.token(row.profile, row.id, row.deviceId)
+                try {
+                    val write = selected == null || (key in selected && row.pinned == false)
+                    if (write) {
+                        val target = if (selected != null) true else !checkNotNull(row.pinned)
+                        sessions.setPinned(row, target)
+                        if (!currentOwner()) return@launch
+                        confirmations += row to target
+                        reveal = reveal || target
+                    }
+                    if (selected != null || key in legacyPins.value) {
+                        retiredPins.value = retiredPins.value + key
+                        try {
+                            pinStore.retire(setOf(key))
+                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            storageFailed = true
+                        }
+                    }
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    failed = true
+                }
+            }
+            if (!currentOwner()) return@launch
+            if (selected == null || selected.isNotEmpty()) {
+                val refreshed = checkPins(false)
+                if (rows.any { isBotSession(it.source) } && !checkPins(true)) failed = true
+                if (!refreshed) failed = true
+                for ((row, target) in confirmations) {
+                    val current = if (isBotSession(row.source)) state.value.botSessions else state.value.sessions
+                    if (current.none { it.profile == row.profile && it.deviceId == row.deviceId &&
+                            (it.lineageRootId ?: it.id) == (row.lineageRootId ?: row.id) && it.pinned == target }) failed = true
+                }
+                if (!currentOwner()) return@launch
+                if (!failed && reveal) {
+                    pinRevealTarget = confirmations.firstOrNull { it.second }?.first
+                    _pinRevealRequests.value++
+                }
+            }
+            if ((failed || storageFailed) && currentOwner()) {
+                val code = if (failed) AppErrorCode.SESSION_PIN_UNCONFIRMED else AppErrorCode.SESSION_PIN_IMPORT_STORAGE
+                _rowMutationFailed.value = AppError(code, false, stage = "session_pin")
+            }
+        } finally {
+            updatingPins.value = false
         }
     }
 }

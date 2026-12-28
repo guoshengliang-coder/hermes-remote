@@ -54,7 +54,10 @@ export interface AppContextValue {
   /** A completed read can provide an empty list. */
   hasSessionListResult?: boolean;
   setSessions: (rows: SessionListItem[]) => void;
-  /** This browser's pins for the chosen Mac (app/pins.ts). */
+  /** Confirmed server state, plus the optional legacy import action. */
+  importPins?: (rows: SessionListItem[], selected: Set<string>) => void;
+  pinBusy?: boolean;
+  pinReveal?: { token: string };
   isPinned: (session: SessionListItem) => boolean;
   togglePin: (session: SessionListItem) => void;
   /** Collapsed list groups; kept while the app runs, never persisted (DESIGN §5.2). */

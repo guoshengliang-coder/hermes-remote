@@ -9,27 +9,14 @@ import kotlinx.coroutines.flow.map
 
 private val Context.pinDataStore by preferencesDataStore(name = "pinned_sessions")
 
-/**
- * Device-local pinned-session store. The gateway has no pin API, so pins live on the phone
- * only (they do not sync to the desktop app). Account-mode pins include the owning Mac so equal
- * profile/session IDs on different Macs cannot collide.
- */
+/** Read and retire pre-HG-296 migration candidates. Never used for live display. */
 class PinStore(private val context: Context) {
     private val key = stringSetPreferencesKey("pinned")
 
     val pinned: Flow<Set<String>> = context.pinDataStore.data.map { it[key] ?: emptySet() }
 
-    /**
-     * Flips [token]'s pin and reports its NEW state. The caller needs the answer: pinning moves a
-     * row into the 已置顶 section above the viewport, so the list has to be told to follow it there
-     * (HG-11) — and only a pin does that, never an unpin.
-     */
-    suspend fun toggle(token: String): Boolean {
-        val updated = context.pinDataStore.edit { prefs ->
-            val cur = prefs[key] ?: emptySet()
-            prefs[key] = if (token in cur) cur - token else cur + token
-        }
-        return token in (updated[key] ?: emptySet())
+    suspend fun retire(tokens: Set<String>) {
+        context.pinDataStore.edit { prefs -> prefs[key] = prefs[key].orEmpty() - tokens }
     }
 
     companion object {

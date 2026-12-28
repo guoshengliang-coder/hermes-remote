@@ -2487,3 +2487,19 @@ capacity refusal, clock changes, failed writes and network loss with the product
 For local layout QA after building Gateway and Web run
 `node web/scripts/check-transcript-links.mjs <playwright-index.mjs> <output-directory>`
 from the repository root with Chrome installed. Requests are intercepted locally.
+
+## HG-296 · Shared pin acceptance (device and official Desktop verification pending)
+
+Use disposable accounts, profiles and sessions. Never run migration on real user data.
+Connect two phones, a browser and official Desktop to one test Mac. Pin and unpin in each
+direction. Check the list and search marker, chat menu, priority order and grouping without
+pull-to-refresh. Measure PC refresh separately. With GO foregrounded expect the next normal
+15-second check plus transport latency. Check resume, reconnect, switching accounts and Macs,
+a second profile with an equal ID, an older pin beyond row 500, a compressed conversation and
+reinstall. Measure transferred size on a large list and verify no background polling.
+Seed old per-device pins. Confirm only selected matches import, skip stays skipped, partial
+failure permits manual recovery and restarting does not replay. Simulate missing flags, old
+Gateway, timeout, wrong acknowledgement and changed revision. Verify HR-SESS-032, read-only
+refresh and no stale success. Archive and restore a pinned chat, verify no local resurrection.
+Force a concurrent restore before the follow-up clear and check for a refusal. Delete a pinned
+chat and verify no subsequent PATCH. Check light/dark, large fonts and screen-reader labels.

@@ -730,7 +730,7 @@ export function ChatPage({ sessionId, profileHint }: { sessionId: string | null;
 
   const row = storedId ? ownedRow(storedId) : undefined;
   const title = row?.title || (storedId && app.inbox.latest[inboxKey(storedId, profile)]?.title) || (storedId ? t("会话", "Conversation") : t("新会话", "New chat"));
-  const listRow = storedId ? (row ?? { id: storedId }) : null;
+  const listRow = storedId ? (row ?? { id: storedId, profile }) : null;
   const pinned = listRow ? app.isPinned(listRow) : false;
   const emptyNew = sessionId === null && state.items.length === 0;
 
@@ -882,8 +882,8 @@ export function ChatPage({ sessionId, profileHint }: { sessionId: string | null;
                   onClick={() => {
                     setMenuOpen(false);
                     app.togglePin(listRow);
-                    app.flash(pinned ? t("已取消置顶", "Unpinned") : t("已置顶（仅此设备）", "Pinned on this device"));
                   }}
+                  disabled={app.pinBusy === true}
                 >
                   <PinOutlineIcon size={18} />
                   {pinned ? t("取消置顶", "Unpin") : t("置顶", "Pin")}

@@ -1055,7 +1055,8 @@ Allowlisted REST paths: `/api/status`, `/api/hermes-remote/contract`, `/api/sess
 
 | Route | Admitted shape |
 | --- | --- |
-| `PATCH /api/sessions/{id}` | No query; JSON object body with only `title` (string 1–200), `archived` (bool), `profile` (profile name); at least `title` or `archived`; declared body ≤ 4 KB, forwarded byte for byte |
+| `GET /api/sessions/{id}/mutation-snapshot` | Only one explicit profile, no body. Device access and profile restrictions apply. |
+| `PATCH /api/sessions/{id}` | No query, ≤ 4 KB. Rename/archive accepts title and/or archived with optional profile and fence. Pin edits require exactly pinned (boolean), profile, request_id, expected_revision and expected_generation. No mixed writes. |
 | `DELETE /api/sessions/{id}` | Query only `profile`; no body |
 | `GET /api/model/options` | Query only `profile` |
 | `GET/HEAD /api/hermes-remote/default-model` | Exact Connector-owned read; zero or one validated `profile` query; no body; `GET` returns only `model` and `provider` with `Cache-Control: private, no-store` |

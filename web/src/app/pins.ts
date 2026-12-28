@@ -1,11 +1,11 @@
 import type { SessionListItem } from "../hermes/types";
 
-// Pinned sessions, stored in this browser only (DESIGN §5.2 "已置顶 · 仅此设备"): Hermes has no pin
-// API, so pins live where they were made, exactly like Android's PinStore. A pin is keyed by the
-// session's OWN profile ("<profile>/<sessionId>") because the list spans every profile. Pins are
-// per Mac and are dropped on sign-out with the rest of this browser's state.
+import { explicitProfile } from "./profile";
 
+// Browser storage is used only for migration. Successful or declined candidates are retired.
 const PREFIX = "hermes-go.pins.";
+// If storage is read-only, never trap the user in the import sheet.
+const dismissed = new Map<string, Set<string>>();
 
 /** The default profile is normalized to "default", as Android's mappers do. */
 export function profileKeyOf(session: Pick<SessionListItem, "profile" | "is_default_profile">): string {
@@ -25,31 +25,52 @@ export function loadPins(deviceId: string): Set<string> {
   try {
     const raw = localStorage.getItem(key(deviceId));
     const parsed: unknown = raw ? JSON.parse(raw) : [];
-    return new Set(Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : []);
+    return new Set(Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string" && !dismissed.get(deviceId)?.has(v)) : []);
   } catch {
     // Unreadable or private mode: no pins rather than a broken list.
     return new Set();
   }
 }
 
-export function savePins(deviceId: string, pins: ReadonlySet<string>): void {
+export function savePins(deviceId: string, pins: ReadonlySet<string>): boolean {
   try {
     if (pins.size) localStorage.setItem(key(deviceId), JSON.stringify([...pins].sort()));
     else localStorage.removeItem(key(deviceId));
   } catch {
-    /* private mode: pins last for this page only */
+    return false;
   }
+  return true;
 }
 
-/** Flip one pin and return the new set (the input is not modified). */
-export function togglePin(pins: ReadonlySet<string>, token: string): Set<string> {
-  const next = new Set(pins);
-  if (!next.delete(token)) next.add(token);
-  return next;
+export function retirePin(deviceId: string, token: string) {
+  const remaining = loadPins(deviceId);
+  if (!remaining.delete(token) || savePins(deviceId, remaining)) return true;
+  const skipped = dismissed.get(deviceId) ?? new Set<string>();
+  skipped.add(token);
+  dismissed.set(deviceId, skipped);
+  return false;
+}
+
+export function importCandidates(rows: SessionListItem[], local: Set<string>) {
+  return rows.filter(s => explicitProfile(s) && !s.archived && typeof s.pinned === "boolean" && local.has(pinToken(s)));
+}
+
+export function pinRoot(row: SessionListItem) {
+  return row._lineage_root_id ?? row.id;
+}
+
+/** Unknown flags preserve a warm marker only within this connection. Never authorize an edit. */
+export function displayedPins(rows: SessionListItem[], previous: ReadonlySet<string>) {
+  const result = new Set<string>();
+  for (const row of rows) {
+    if (row.pinned === true || (typeof row.pinned !== "boolean" && previous.has(pinToken(row)))) result.add(pinToken(row));
+  }
+  return result;
 }
 
 /** Sign-out: forget every Mac's pins in this browser. */
 export function clearAllPins(): void {
+  dismissed.clear();
   try {
     const doomed: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {

@@ -26,6 +26,28 @@ class HermesRestApiTest {
     @get:Rule val serverRule = MockWebServerRule()
     private val json = Json { ignoreUnknownKeys = true }
 
+    @Test fun pinUsesExplicitProfileAndVerifiedSnapshot() = runTest {
+        val server = serverRule.server
+        val snap = """{"session_id":"root","exists":true,"runtime_revision":9,"runtime_generation":2}"""
+        server.enqueue(MockResponse.Builder().body(snap).build())
+        server.enqueue(MockResponse.Builder().body("""{"ok":true,"session_id":"root","pinned":false}""").build())
+        api(server).writePin("root", "工作", "test-mac", false) { true }
+        val read = server.takeRequest()
+        assertEquals("/api/sessions/root/mutation-snapshot", read.url.encodedPath)
+        assertEquals("工作", read.url.queryParameter("profile"))
+        val write = server.takeRequest()
+        assertEquals("PATCH", write.method)
+        val body = json.decodeFromString<kotlinx.serialization.json.JsonObject>(write.body!!.utf8())
+        assertEquals("9", body["expected_revision"].toString())
+        assertEquals("2", body["expected_generation"].toString())
+        assertEquals("false", body["pinned"].toString())
+        assertTrue("request_id" in body)
+        server.enqueue(MockResponse.Builder().body(snap).build())
+        var checks = 0
+        assertTrue(runCatching { api(server).writePin("root", "工作", "test-mac", true) { ++checks == 1 } }.isFailure)
+        assertEquals(3, server.requestCount)
+    }
+
     @Test fun archive_requires_an_explicit_matching_http_acknowledgement() = runTest {
         for (body in listOf("{}", "{\"archived\":false}", "{\"archived\":\"true\"}", "{\"archived\":true,\"session_id\":\"other\"}")) {
             serverRule.server.enqueue(MockResponse.Builder().code(200).body(body).build())

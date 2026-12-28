@@ -17,6 +17,8 @@ export interface SessionListItem {
   profile?: string | null;
   is_default_profile?: boolean;
   archived?: boolean;
+  pinned?: boolean;
+  _lineage_root_id?: string | null;
   cwd?: string | null;
   source?: string | null;
   git_branch?: string | null;

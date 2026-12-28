@@ -37,6 +37,8 @@ fun SessionDto.toDomain() = Session(
     displayName = displayName?.ifBlank { null },
     chatType = chatType?.ifBlank { null },
     runtimeRevision = runtimeRevision,
+    pinned = pinned,
+    lineageRootId = lineageRootId,
 )
 
 private val IMAGE_DIRECTIVE = Regex(

@@ -239,6 +239,27 @@ class SessionRepositoryTest {
         assertEquals(listOf("keep-tui"), second.await().map { it.id })
     }
 
+    @Test fun pinTargetsRootAndRefusesAStaleDeviceOrUnknownFlag() = runTest {
+        val manager = mockk<AccountSessionManager> { every { session } returns MutableStateFlow(null) }
+        var route = AccountRoutingContext("a", "mac")
+        every { manager.routingContext() } answers { route }
+        every { manager.transportRoutingContext() } answers { route }
+        val accountRepo = SessionRepository(rest, backgroundScope, accountSessions = manager)
+        val row = dto("tip", "gui", 2).copy(pinned = true, lineageRootId = "root")
+        coEvery { rest.profileSessions(any(), false, "mac", any(), any(), 1) } returnsMany listOf(
+            ProfileSessionsDto(sessions = listOf(row)), ProfileSessionsDto(sessions = listOf(row.copy(pinned = null))))
+        coEvery { rest.writePin("root", "personal", "mac", false, any(), any()) } returns Unit
+        val known = accountRepo.listAllProfiles().single()
+        accountRepo.setPinned(known, false)
+        val unknown = accountRepo.listAllProfiles().single()
+        assertNull(unknown.pinned)
+        assertTrue(unknown.previouslyPinned)
+        assertTrue(runCatching { accountRepo.setPinned(unknown, false) }.isFailure)
+        route = AccountRoutingContext("a", "other")
+        assertTrue(runCatching { accountRepo.setPinned(known, false) }.isFailure)
+        coVerify(exactly = 1) { rest.writePin("root", "personal", "mac", false, any(), any()) }
+    }
+
     @Test fun account_session_rows_are_bound_to_the_mac_that_returned_them() = runTest {
         val manager = mockk<AccountSessionManager> { every { session } returns MutableStateFlow(null) }
         val affinity = mockk<ConversationDeviceStore>(relaxed = true)
