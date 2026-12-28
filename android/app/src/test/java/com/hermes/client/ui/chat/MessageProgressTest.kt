@@ -9,7 +9,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -111,19 +110,20 @@ class MessageProgressTest {
         compose.mainClock.advanceTimeBy(32)
         val footer = compose.onNodeWithTag("turn-footer-footer")
         footer.assertHeightIsAtLeast(64.dp)
-        val bounds = footer.getUnclippedBoundsInRoot()
-        val height = bounds.bottom - bounds.top
+        // The footer moves as prose settles. Subtracting rounded dp coordinates can
+        // give different heights at different offsets for an identical pixel size.
+        fun footerHeightPx() = footer.fetchSemanticsNode().size.height
+        val height = footerHeightPx()
         compose.runOnIdle { message.value = message.value.copy(text = "最终正文开始显示") }
         compose.mainClock.advanceTimeBy(32)
         compose.onNodeWithTag("running-status-text", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithContentDescription("正在生成").assertExists()
-        val proseBounds = footer.getUnclippedBoundsInRoot()
-        assertTrue(proseBounds.bottom - proseBounds.top < height)
+        val proseHeight = footerHeightPx()
+        assertTrue(proseHeight < height)
         compose.runOnIdle { message.value = message.value.copy(isStreaming = false) }
         compose.mainClock.advanceTimeBy(32)
         compose.onNodeWithText("独立思考内容").assertExists()
-        val completedBounds = footer.getUnclippedBoundsInRoot()
-        assertEquals(proseBounds.bottom - proseBounds.top, completedBounds.bottom - completedBounds.top)
+        assertEquals(proseHeight, footerHeightPx())
     }
 
     @Test fun progress_light() = screenshot("progress-light", false, 1f)

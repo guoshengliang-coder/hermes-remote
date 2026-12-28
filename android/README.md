@@ -1,3 +1,8 @@
+Assistant replies use 18sp text with a 30sp line height and a centered 612dp reading column.
+Code blocks and table edges align with prose. Wide tables can expand to fit their columns.
+Chat tables use 17sp text and adapt short two-column status tables to wide screens.
+See `../docs/ANDROID_SMOKE.md` for reading and table checks.
+
 HG-293 forwards single-finger horizontal drags to inline HTML previews for continuous chart
 selection. Vertical drags still scroll chat. See `../docs/ANDROID_SMOKE.md` for device checks.
 

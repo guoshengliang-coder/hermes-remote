@@ -1501,3 +1501,9 @@ the new build and returned to Wi-Fi. Cache-first rendering, request correlation
 across server components, and history-readable timing were not implemented in
 this iteration. A cache-first variant needs explicit safe snapshot behavior
 for access revocation and data freshness, and a realistic validation fixture.
+
+## 会话舒适阅读（待设备验证）
+
+1. 在普通手机和折叠屏上查看包含连续段落、独立加粗小标题、内联加粗、嵌套列表与代码的流式回复。标题靠近后文，折叠再展开仍停留在原段落，宽屏标题、正文、代码块及两列、三列表格外框左右对齐。六列以上宽表按需扩展，超出屏幕可横滑，长代码横滑不带动正文。
+2. 分别查看「能力／当前状态」短标签表、长标签表和多列普通表。前者宽屏首列约三分之一，窄屏等分；三者都要检查横竖分隔线，表头至末行对齐且贯穿多行内容。放大系统字体，检查长内容换行、横滑、链接和搜索高亮定位。
+3. 对照复制 TSV、全屏查看、保存 PNG 和分享长图，检查各行列内容完整，图片、工具栏和输入框没有遮住正文。
