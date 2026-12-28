@@ -5,7 +5,7 @@ verification do not authorize DNS changes, TLS provisioning or a production rest
 Web App stays at **https://mrlgs.net/app/** and existing release services remain unchanged.
 
 Optional [conversation snapshots](TRANSCRIPT_LINKS.md) reuse the website TLS server at `/s/`.
-Keep the reader include when updating an enabled site. The website process never serves snapshots.
+The entry page uses the Gateway card route. Serve the isolated chart frame and default cover from the matching Web bundle. Keep the reader include when updating an enabled site. The website process never serves snapshots.
 
 ## Product contract
 

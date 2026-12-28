@@ -38,7 +38,8 @@ internal fun publicText(text: String): String {
 }
 
 @Serializable
-internal data class PublicTurn(val role: String, val text: String, val images: List<String>, val chartOffsets: List<Int> = emptyList())
+internal data class PublicTurn(val role: String, val text: String, val images: List<String>, val chartOffsets: List<Int> = emptyList(),
+    val chartHtml: List<String?> = emptyList())
 
 // Whole-message redaction must precede attachment discovery and directive segmentation.
 // A hidden block may span several paragraphs, images and preview directives.
@@ -69,10 +70,18 @@ internal data class LinkDraft(
     val agent: String = "Agent",
     val operation: String = UUID.randomUUID().toString(),
 ) {
+    val hasHtml get() = messages.any { it.chartHtml.isNotEmpty() }
+
+    fun forSharing(interactive: Boolean): LinkDraft {
+        if (interactive || !hasHtml) return this
+        return copy(messages = messages.map { it.copy(chartHtml = emptyList()) },
+            operation = UUID.nameUUIDFromBytes("static-$operation".toByteArray()).toString())
+    }
+
     fun withoutImages(label: String) = LinkDraft(title, device, messages.map { turn ->
         if (turn.images.isEmpty()) turn else turn.copy(
             text = (listOf(turn.text).filter { it.isNotBlank() } + List(turn.images.size) { label }).joinToString("\n\n"),
-            images = emptyList(), chartOffsets = emptyList(),
+            images = emptyList(), chartOffsets = emptyList(), chartHtml = emptyList(),
         )
     }, agent)
 
@@ -88,7 +97,7 @@ internal data class LinkState(
     val visible: Boolean = false, val busy: Boolean = false,
     val draft: LinkDraft? = null, val records: List<TranscriptLinkDto>? = null,
     val includeImages: Boolean = true,
-    val send: String? = null, val error: AppError? = null,
+    val wechatThumb: ByteArray? = null, val send: String? = null, val error: AppError? = null,
 )
 
 internal fun linkError(code: AppErrorCode) = AppError(code, retryable = code in setOf(
@@ -136,7 +145,12 @@ internal class TranscriptLinksViewModel @Inject constructor(
 
     fun matchesLogin() = login?.let(manager::isRequestLoginCurrent) == true
 
-    fun consumed() { current.value = current.value.copy(send = null) }
+    fun changeMode() {
+        if (!current.value.busy && current.value.draft != null)
+            current.value = current.value.copy(error = null)
+    }
+
+    fun consumed() { current.value = current.value.copy(send = null, wechatThumb = null) }
 
     suspend fun available(device: String?): Boolean {
         val a = account.value ?: return false
@@ -146,8 +160,9 @@ internal class TranscriptLinksViewModel @Inject constructor(
         } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
     }
 
-    private suspend fun checkAccess(base: String, generation: String, device: String?) {
-        val host = api.capabilities(base).transcriptLinks
+    private suspend fun checkAccess(base: String, generation: String, device: String?): Boolean {
+        val capabilities = api.capabilities(base)
+        val host = capabilities.transcriptLinks
         if (host == null || !host.matches(Regex("https://[a-z0-9.-]+"))) throw PreparationError(AppErrorCode.LINK_OWNER)
         if (device != null) {
             val bearer = manager.accessToken(generation) ?: throw PreparationError(AppErrorCode.LINK_OWNER)
@@ -156,6 +171,7 @@ internal class TranscriptLinksViewModel @Inject constructor(
         }
         check(manager.isRequestLoginCurrent(generation))
         origin = host
+        return capabilities.transcriptCharts
     }
 
     private fun runAction(fallback: AppErrorCode, block: suspend (String, String) -> LinkState) {
@@ -202,7 +218,7 @@ internal class TranscriptLinksViewModel @Inject constructor(
         runAction(AppErrorCode.LINK_HISTORY) { _, _ ->
             val device = key[2]
             val generation = requireNotNull(login)
-            try { checkAccess(key[0], generation, device) }
+            val allowHtml = try { checkAccess(key[0], generation, device) }
             catch (e: CancellationException) { throw e }
             catch (e: PreparationError) { throw e }
             catch (_: Exception) { throw PreparationError(AppErrorCode.LINK_FAILED) }
@@ -215,6 +231,8 @@ internal class TranscriptLinksViewModel @Inject constructor(
                 throw PreparationError(AppErrorCode.LINK_LIMIT)
             }
             checkOwner()
+            var slots = 32
+            var sourceBudget = 4 * 1024 * 1024
             var size = 0L
             fun reserve(bytes: Long) {
                 size += bytes
@@ -222,6 +240,7 @@ internal class TranscriptLinksViewModel @Inject constructor(
             }
             val turns = history.mapNotNull { row ->
                 val safe = publicTurn(row) ?: return@mapNotNull null
+                val sources = mutableListOf<String?>()
                 val charts = mutableListOf<String>()
                 val offsets = mutableListOf<Int>()
                 val segments = if (row.role == Role.ASSISTANT) segmentPreviewDirectives(publicSource(row).text) else null
@@ -239,6 +258,11 @@ internal class TranscriptLinksViewModel @Inject constructor(
                                 if (charts.size >= 32) throw PreparationError(AppErrorCode.LINK_LIMIT)
                                 val chart = try {
                                     val html = files.previewDocument(target.path, device, INLINE_PREVIEW_MAX_BYTES)
+                                    val length = html.toByteArray().size
+                                    sources.add(html.takeIf {
+                                        allowHtml && slots > 0 && length <= minOf(sourceBudget, 1024 * 1024) &&
+                                            it.isNotBlank() && !it.contains('\u0000') && publicText(it) == it
+                                    }?.also { sourceBudget -= length; slots-- })
                                     captureShareChart(context, html)
                                 } catch (e: CancellationException) { throw e }
                                 catch (_: Exception) { throw PreparationError(AppErrorCode.LINK_IMAGE) }
@@ -275,11 +299,14 @@ internal class TranscriptLinksViewModel @Inject constructor(
                     if (!include) repeat(m.images.size) { add(imageLabel) }
                 }.joinToString("\n\n")
                 reserve(text.toByteArray().size.toLong())
-                PublicTurn(if (m.role == Role.USER) "user" else "assistant", text, charts + images, offsets)
+                PublicTurn(if (m.role == Role.USER) "user" else "assistant", text, charts + images, offsets,
+                    sources.takeIf { list -> list.any { it != null } }.orEmpty())
             }
             checkOwner()
             check(turns.isNotEmpty() && withContext(Dispatchers.Main) { stillCurrent() })
-            LinkState(visible = true, includeImages = include, draft = LinkDraft(publicText(title).take(300), device, turns, publicText(agent).trim().take(100).ifBlank { "Agent" }))
+            val draft = LinkDraft(publicText(title).take(300), device, turns, publicText(agent).trim().take(100).ifBlank { "Agent" })
+            val fits = !draft.hasHtml || draft.payload().toString().toByteArray().size <= 16 * 1024 * 1024
+            LinkState(visible = true, includeImages = include, draft = draft.forSharing(fits))
         }
     }
 
@@ -291,12 +318,14 @@ internal class TranscriptLinksViewModel @Inject constructor(
         return record
     }
 
-    fun publish(draft: LinkDraft) {
-        if (current.value.draft !== draft) return
+    fun publish(original: LinkDraft, interactive: Boolean = false, wechat: Boolean = false) {
+        if (current.value.draft !== original) return
+        val draft = original.forSharing(interactive)
         runAction(AppErrorCode.LINK_FAILED) { base, token ->
+            val thumb = if (wechat) wechatThumbnail(context, draft) else null
             val result = verified(api.publishTranscript(base, token, draft.payload(), draft.operation))
             check(result.count == draft.messages.size)
-            LinkState(visible = true, records = listOf(result), send = result.url)
+            LinkState(visible = true, records = listOf(result), wechatThumb = thumb, send = result.url)
         }
     }
 

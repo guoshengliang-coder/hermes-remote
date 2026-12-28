@@ -86,3 +86,50 @@ test("preserves the public agent name while rejecting private labels and unbound
   data.messages[0].chartOffsets = [0];
   assert.throws(()=>parseTranscript(Buffer.from(JSON.stringify(data))));
 });
+
+test("cards escape the title and use only published pictures, charts revoke with the page", async t => {
+  const dir = await mkdtemp(join(tmpdir(),"share-"));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  const {writeFile} = await import("node:fs/promises");
+  await writeFile(join(dir,"share.html"),"<title>reader</title>");
+  const links = new TranscriptLinks(dir,origin,{active:async()=>true,exclusive:op=>op()},dir);
+  const empty = await links.publish("owner",randomUUID(),body,owns);
+  assert.match(await links.card(empty.url.split("/").pop()!),/app\/icon-512.png/);
+  const jpeg = Buffer.from("ffd8ffc00008080001000100ffda000200000000ffd9","hex").toString("base64");
+  const message = {role:"assistant",text:"private prose",images:[jpeg],chartOffsets:[0],chartHtml:["<button>chart</button>"]};
+  const serialize = (m:unknown) => Buffer.from(JSON.stringify({deviceId:"mac",title:'</title><script>$&',messages:[m]}));
+  for (const bad of [{role:"user"},{chartHtml:[]},{chartHtml:["password=secret123"]},{chartHtml:["图".repeat(400000)]}])
+    assert.throws(()=>parseTranscript(serialize({...message,...bad})));
+  const record = await links.publish("owner",randomUUID(),serialize(message),owns);
+  const token = record.url.split("/").pop()!;
+  const server = createServer((req,res) => void linkRequest(links,req,res,req.url!,async()=>{ throw Error(); }));
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>{server.close();});
+  const path = "http://127.0.0.1:"+(server.address() as AddressInfo).port+"/v2/public-links/"+token+"/";
+  for (const part of ["card","i0","c0"]) {
+    const head = await fetch(path+part,{method:"HEAD"});
+    assert.equal(head.status,200);
+    assert.equal(await head.text(),"");
+  }
+  const chart = await fetch(path+"c0");
+  assert.match(chart.headers.get("content-type")!,/^text\/plain/);
+  assert.match(chart.headers.get("content-security-policy")!,/sandbox/);
+  const card = await (await fetch(path+"card")).text();
+  assert.match(card,/og:title/);
+  assert.ok(card.includes("&lt;/title&gt;&lt;script&gt;$&amp;"));
+  assert.ok(card.includes(origin+"/v2/public-links/"+token+"/i0"));
+  assert.doesNotMatch(card,/private prose|<button>|<script>/);
+  assert.equal(String(await links.read(token,"c0")),message.chartHtml[0]);
+  const page = await links.read(token,"p0");
+  assert(!Buffer.isBuffer(page));
+  assert.deepEqual(page.messages[0].embedded,[0]);
+  assert(!JSON.stringify(page).includes("<button>"));
+  await links.revoke("owner",record.id);
+  await assert.rejects(links.read(token,"c0"));
+  await assert.rejects(links.card(token));
+  for (const part of ["card","i0","c0"])
+    assert.equal((await fetch(path+part,{method:"HEAD"})).status,404);
+  const denied = await fetch(path+"card");
+  assert.equal(denied.status,404);
+  assert.doesNotMatch(await denied.text(), /og:image/);
+});

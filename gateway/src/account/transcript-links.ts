@@ -1,3 +1,4 @@
+import { escapeUTF8 as escape } from "entities";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, rm, statfs, writeFile } from "node:fs/promises";
@@ -75,6 +76,7 @@ export function parseTranscript(raw: Buffer) {
   requireValid(body && typeof body.deviceId === "string" && body.deviceId.length <= 200 &&
     Array.isArray(body.messages) && body.messages.length && body.messages.length <= 100000);
   const images: Buffer[] = [];
+  const charts = new Map<number,string>();
   const messages = body.messages.map((m: Record<string, unknown>) => {
     requireValid(m && (m.role === "user" || m.role === "assistant") && Array.isArray(m.images));
     const pictures = m.images.map((image) => images.push(photo(image)) - 1);
@@ -88,13 +90,25 @@ export function parseTranscript(raw: Buffer) {
         previous = offset;
       }
     }
-    return { role: m.role, text: content, images: pictures, ...(offsets ? {chartOffsets: offsets} : {}) };
+    const embedded: number[] = [];
+    if (m.chartHtml !== undefined) {
+      requireValid(m.role === "assistant" && Array.isArray(m.chartHtml) && Array.isArray(offsets)
+        && m.chartHtml.length === offsets.length);
+      for (const [position, html] of m.chartHtml.entries()) {
+        if (html === null) continue;
+        const source = text(html, 1024 * 1024);
+        requireValid(charts.size < 32 && Buffer.byteLength(source) <= MiB && source.trim() && !source.includes("\0"));
+        charts.set(pictures[position],source);
+        embedded.push(pictures[position]);
+      }
+    }
+    return { role: m.role, text: content, images: pictures, ...(embedded.length ? {embedded} : {}), ...(offsets ? {chartOffsets: offsets} : {}) };
   });
-  return { agent: body.agent === undefined ? undefined : text(body.agent, 100), deviceId: body.deviceId as string, title: text(body.title, 300), messages, images };
+  return { agent: body.agent === undefined ? undefined : text(body.agent, 100), deviceId: body.deviceId as string, title: text(body.title, 300), messages, images, charts };
 }
 
 interface Meta {
-  agent?: string; owner: string; title: string; created: number; bytes: number; digest: string;
+  embedded?: number[]; agent?: string; owner: string; title: string; created: number; bytes: number; digest: string;
   nonce: string; count: number; pictures: number; pages: number;
 }
 export interface ShareGuard {
@@ -105,7 +119,7 @@ export interface ShareGuard {
 const missing = (e: unknown) => (e as NodeJS.ErrnoException)?.code === "ENOENT";
 
 export class TranscriptLinks {
-  constructor(private dir: string, readonly origin: string, private guard: ShareGuard) {}
+  constructor(private dir: string, readonly origin: string, private guard: ShareGuard, private webDir?: string) {}
   private async revoked(id: string) {
     try { await readFile(join(this.dir, "revoked-" + id)); return true; }
     catch (e) { if (missing(e)) return false; throw e; }
@@ -162,10 +176,11 @@ export class TranscriptLinks {
       try {
         const { title, messages, images } = snapshot;
         const pages = Math.ceil(messages.length / 50);
-        const meta: Meta = { agent: snapshot.agent, owner, title, digest, count: messages.length, pictures: images.length,
+        const meta: Meta = { embedded: [...snapshot.charts.keys()], agent: snapshot.agent, owner, title, digest, count: messages.length, pictures: images.length,
           created: Date.now(), pages, bytes: raw.length, nonce: randomBytes(24).toString("base64url") };
         for (let i = 0; i < pages; i++) await put("p"+i, JSON.stringify(messages.slice(i*50, i*50+50)));
         for (const [i, image] of images.entries()) await put("i"+i, image);
+        for (const [i, html] of snapshot.charts) await put("c"+i, html);
         await put("meta", JSON.stringify(meta));
         requireAccess(await owns(snapshot.deviceId));
         await rename(stage, join(this.dir, id));
@@ -199,17 +214,34 @@ export class TranscriptLinks {
       }
     });
   }
+  async card(token: string) {
+    const [id, nonce] = token.split(".");
+    const m = await this.meta(id);
+    requireAccess(this.webDir && m && m.nonce === nonce && await this.guard.active(m.owner));
+    const template = await readFile(join(this.webDir, "share.html"), "utf8");
+    const title = m.title.trim() || "对话分享";
+    const description = (m.agent || "Agent") + " · " + m.count + " 条消息";
+    const image = this.origin + (m.pictures ? "/v2/public-links/" + token + "/i0" : "/app/icon-512.png");
+    const tags = Object.entries({"og:title":title,"og:description":description,"og:type":"article",
+      "og:image":image,"og:url":this.origin+"/s/"+token}).map(([key,value]) =>
+        `<meta property="${key}" content="${escape(value)}">`).join("\n");
+    requireAccess(!await this.revoked(id));
+    return template.replace(/<title>[^<]*<\/title>/, () =>
+      `<title>${escape(title)}</title>\n<meta name="description" content="${escape(description)}">\n${tags}`);
+  }
+
   async read(token: string, part: string) {
     const [id, nonce] = token.split(".");
     const m = await this.meta(id);
     requireAccess(m && m.nonce === nonce && await this.guard.active(m.owner));
-    requireAccess(/^[ip]\d{1,5}$/.test(part));
+    requireAccess(/^[icp]\d{1,5}$/.test(part));
     const index = Number(part.slice(1));
     const image = part.startsWith("i");
-    requireAccess(index < (image ? m.pictures : m.pages));
+    const chart = part.startsWith("c");
+    requireAccess(chart ? m.embedded?.includes(index) : index < (image ? m.pictures : m.pages));
     const data = await readFile(join(this.dir,id,part));
     requireAccess(!await this.revoked(id));
-    return image ? data : { agent: m.agent, title:m.title, count:m.count, pages:m.pages, messages:JSON.parse(data.toString()) };
+    return image || chart ? data : { agent: m.agent, title:m.title, count:m.count, pages:m.pages, messages:JSON.parse(data.toString()) };
   }
 }
 
@@ -248,15 +280,29 @@ export function configuredLinks(env: NodeJS.ProcessEnv, pool: Pool) {
         throw e;
       } finally { client.release(); }
     },
-  });
+  }, env.WEB_APP_DIR);
 }
 
 export async function linkRequest(links: TranscriptLinks, req: IncomingMessage, res: ServerResponse, path: string,
   authenticate: () => Promise<{ owner:string; owns:(device: string) => Promise<boolean> }>) {
   try {
-    const pub = /^\/v2\/public-links\/([a-f0-9]{64}\.[A-Za-z0-9_-]{32})\/([ip]\d{1,5})$/.exec(path);
-    if (pub && req.method === "GET") {
+    const pub = /^\/v2\/public-links\/([a-f0-9]{64}\.[A-Za-z0-9_-]{32})\/(card|[icp]\d{1,5})$/.exec(path);
+    if (pub && (req.method === "GET" || req.method === "HEAD")) {
+      if (pub[2] === "card") {
+        const html = await links.card(pub[1]);
+        res.writeHead(200, {"content-type":"text/html; charset=utf-8","cache-control":"private, no-store",
+          "referrer-policy":"no-referrer","x-content-type-options":"nosniff"});
+        res.end(html);
+        return;
+      }
       const result = await links.read(pub[1], pub[2]);
+      if (pub[2].startsWith("c") && Buffer.isBuffer(result)) {
+        res.writeHead(200, {"content-type":"text/plain; charset=utf-8","cache-control":"private, no-store",
+          "referrer-policy":"no-referrer","x-content-type-options":"nosniff",
+          "content-security-policy":"sandbox; default-src 'none'; frame-ancestors 'none'"});
+        res.end(result);
+        return;
+      }
       if (Buffer.isBuffer(result)) {
         res.writeHead(200, {"content-type":"image/jpeg", "cache-control":"private, no-store", "x-content-type-options":"nosniff",
           "content-security-policy":"default-src 'none'; sandbox"});
@@ -281,6 +327,12 @@ export async function linkRequest(links: TranscriptLinks, req: IncomingMessage, 
     if (e instanceof AccountModeError) throw e;
     const code = e instanceof Failure ? e.kind : 1;
     const [status, zh, en] = errors[code];
+    if (path.endsWith("/card")) {
+      res.writeHead(status, {"content-type":"text/html; charset=utf-8","cache-control":"private, no-store",
+        "referrer-policy":"no-referrer","content-security-policy":"default-src 'none'; frame-ancestors 'none'"});
+      res.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>对话分享</title><p>HR-SNAPSHOT-00${code} ${zh} ${en}</p>`);
+      return;
+    }
     sendJson(res, status, {error:{code:"HR-SNAPSHOT-00"+code, message:zh, english:en, retryable:code === 1,
       recoveryAction:code === 1 ? "retry" : "none"}});
   }

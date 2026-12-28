@@ -2473,6 +2473,12 @@ Check the link entry stays visible but denies publication on an old Gateway and 
 Run TranscriptPreviewDeviceTest on a device with WebView. Compare local and received views
 for a named Agent, inline HTML chart between paragraphs, dark theme and a long table. Confirm
 no POST until approval, no follow-up detail sheet, and no chart data after excluding pictures.
+Compare opt-in interactive charts against the static default. Check a button, blocked remote
+resources, static fallback, image retry, and the second page. Inspect source HTML before JS
+for title escaping and i0 or the default cover. Verify c0 is plain text, the frame runs with
+an opaque origin, and revocation stops card, source and picture access. Check a build with
+no AppID hides native sharing. Once registered test signed builds with and without WeChat,
+both thumbnail cases, cancellation, and the actual received title and image on another phone.
 While another turn is running, verify the preview freezes before later persisted messages. On an owner's Android app test
 a 500+ row conversation including compaction, image, table, code, credentials, reasoning and tool
 results. Confirm safe preview, image exclusion and retry after a missing page. Verify one system

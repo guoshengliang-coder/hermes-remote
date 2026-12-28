@@ -29,3 +29,8 @@ dialog button { float:right }
 #agent { overflow-wrap:anywhere; margin-right:1rem }
 header span { flex:none }
 button.picture { max-width:100% }
+article.charts { content-visibility:visible; position:relative }
+.charts iframe { display:block; width:100%; max-height:75vh; border:1px solid var(--line); border-radius:.5rem; background:white; margin:.5rem 0 }
+.charts iframe.waiting { position:absolute; visibility:hidden; pointer-events:none }
+.charts iframe[hidden],button.picture[hidden] { display:none }
+.charts iframe+button { font-size:.875rem; color:var(--accent) }

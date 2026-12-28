@@ -158,7 +158,7 @@ export class AccountHttpController {
           Boolean(this.options.voiceEnabled),
           Boolean(this.options.profileSync),
           Boolean(this.options.modelSync),
-        ), ...(this.options.links ? { transcriptLinks: this.options.links.origin } : {}) }, {
+        ), ...(this.options.links ? { transcriptLinks: this.options.links.origin, transcriptCharts: true } : {}) }, {
           "cache-control": "public, max-age=60",
         });
         return;

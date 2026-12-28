@@ -6,16 +6,28 @@ location /v2/public-links/ { access_log off; error_log /dev/null; return 404; }
 location ~ "^/s/[a-f0-9]{64}\.[a-zA-Z0-9_-]{32}$" {
     include /etc/nginx/snippets/transcript-headers.conf;
     limit_except GET { deny all; }
-    root /srv/hermes-web/current;
-    try_files /share.html =404;
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" always;
+    rewrite ^/s/(.*)$ /v2/public-links/$1/card? break;
+    limit_req zone=transcript_read burst=60 nodelay;
+    proxy_pass https://hermes_gateway_tls;
+    proxy_pass_request_headers off;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host mrlgs.net;
+    proxy_ssl_server_name on;
+    proxy_ssl_name mrlgs.net;
+    proxy_ssl_verify on;
+    proxy_ssl_verify_depth 4;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_buffering off;
 }
-location ~ "^/app/(assets/(share|render)-[a-zA-Z0-9_-]+\.(js|css))$" {
+location ~ "^/app/(icon-512\.png|assets/(share|render)-[a-zA-Z0-9_-]+\.(js|css))$" {
     include /etc/nginx/snippets/transcript-headers.conf;
     limit_except GET { deny all; }
     root /srv/hermes-web/current;
     try_files /$1 =404;
 }
-location ~ "^/v2/public-links/[a-f0-9]{64}\.[a-zA-Z0-9_-]{32}/[pi][0-9]{1,5}$" {
+location ~ "^/v2/public-links/[a-f0-9]{64}\.[a-zA-Z0-9_-]{32}/[pic][0-9]{1,5}$" {
     include /etc/nginx/snippets/transcript-headers.conf;
     limit_except GET { deny all; }
     limit_req zone=transcript_read burst=60 nodelay;
@@ -30,4 +42,11 @@ location ~ "^/v2/public-links/[a-f0-9]{64}\.[a-zA-Z0-9_-]{32}/[pi][0-9]{1,5}$" {
     proxy_ssl_verify_depth 4;
     proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
     proxy_buffering off;
+}
+location ~ "^/app/chart-frame\.html$" {
+    include /etc/nginx/snippets/transcript-headers.conf;
+    limit_except GET { deny all; }
+    add_header Content-Security-Policy "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'" always;
+    root /srv/hermes-web/current;
+    try_files /chart-frame.html =404;
 }

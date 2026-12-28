@@ -50,6 +50,7 @@ val localProps = Properties().apply {
 }
 fun fcmSetting(propertyName: String, environmentName: String): String =
     (localProps.getProperty(propertyName) ?: System.getenv(environmentName) ?: "").trim()
+val wechatAppId = fcmSetting("hermes.wechat.appId", "HERMES_WECHAT_APP_ID")
 val fcmApiKey = fcmSetting("hermes.fcm.apiKey", "HERMES_FCM_API_KEY")
 val fcmAppId = fcmSetting("hermes.fcm.appId", "HERMES_FCM_APP_ID")
 val fcmProjectId = fcmSetting("hermes.fcm.projectId", "HERMES_FCM_PROJECT_ID")
@@ -109,6 +110,7 @@ android {
             "MISSIONGO_SDK_TOKEN",
             javaStringLiteral(missionGoSdkToken),
         )
+        buildConfigField("String", "WECHAT_APP_ID", javaStringLiteral(wechatAppId))
         buildConfigField("String", "FCM_API_KEY", javaStringLiteral(fcmApiKey))
         buildConfigField("String", "FCM_APP_ID", javaStringLiteral(fcmAppId))
         buildConfigField("String", "FCM_PROJECT_ID", javaStringLiteral(fcmProjectId))
@@ -237,6 +239,7 @@ tasks.matching { it.name == "assembleDebug" }.configureEach {
 }
 
 dependencies {
+    implementation("com.tencent.mm.opensdk:wechat-sdk-android:6.8.44")
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)
     implementation(libs.core.ktx)
