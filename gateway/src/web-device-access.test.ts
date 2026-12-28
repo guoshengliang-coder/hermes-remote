@@ -227,7 +227,23 @@ test("presence of the access cookie decides whether the Web path applies", () =>
   assert.equal(web.presents(request("GET", { cookie: `junk; __Host-hermes_go_access=${ACCESS}` })), true);
 });
 
-test("a session PATCH body may only rename, archive or unarchive", () => {
+test("pin writes are isolated, fenced and scoped", () => {
+  const route = browserRouteFor("PATCH", new URL("http://d/api/sessions/abc"))!;
+  const pin = { profile: "work", pinned: false, request_id: "r-1", expected_revision: 0, expected_generation: 2 };
+  assert.equal(route.body!(pin), true);
+  assert.equal(route.body!({ ...pin, pinned: true }), true);
+  for (const bad of [{ archived: true }, { title: "x" }, { pinned: "false" }, { expected_generation: -1 },
+    { expected_revision: null }, { request_id: " " }, { profile: "../" }, { extra: "x" }]) {
+    assert.equal(route.body!({ ...pin, ...bad }), false);
+  }
+  const path = "/api/sessions/abc/mutation-snapshot";
+  assert.equal(browserRouteAllowed("GET", path + "?profile=work"), true);
+  for (const suffix of ["", "?profile=a&profile=b", "?profile=../", "?profile=a&x=y"]) {
+    assert.equal(browserRouteAllowed("GET", path + suffix), false);
+  }
+});
+
+test("a session PATCH body may only rename, archive or unarchive without pin fields", () => {
   const route = browserRouteFor("PATCH", new URL("http://d/api/sessions/abc"))!;
   const ok = (body: unknown) => route.body!(body);
   assert.equal(route.audit, "session.update");

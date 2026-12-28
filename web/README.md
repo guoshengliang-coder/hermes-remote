@@ -1,3 +1,9 @@
+HG-296 reads pins from the selected Hermes backend. While the list is visible it checks
+every 15 seconds under normal conditions. Old local pins are offered for explicit import,
+which affects everyone sharing that Mac and profile. Unmatched records are never uploaded.
+If HR-SESS-032 appears, refresh and verify the server state before another edit. Requires
+a Hermes version supporting fenced pin writes. See ../docs/HERMES_CONTRACT.md.
+
 HG-261/HG-262 keep the role on the chat subtitle row through missing-workspace and reconnect states. Shared session rows use one decorative dot between role and actual trailing metadata, without a dangling dot. Project moves, bot sources and HG-260 new-chat controls are preserved. Production-component Chromium/WebKit geometry validation: `node web/scripts/check-profile-layout.mjs <Playwright module> <output directory> [webkit executable]`. See `../docs/HG_261_262_PROFILE_LAYOUT.md`; source implementation is not publication.
 
 Browser layout QA for HG-260 uses the real ChatPage/Composer and RoleSheet with an isolated

@@ -76,3 +76,11 @@ export function createListRefresher(run: () => Promise<void>, options: ListRefre
     },
   };
 }
+
+/** The device picker is a snapshot. Keep probing while visible even if the Mac was initially offline. */
+export function watchPinChanges(refresh: () => void, backingOff: boolean) {
+  const poll = () => { if (document.visibilityState === "visible") refresh(); };
+  const timer = setInterval(poll, backingOff ? 60_000 : 15_000);
+  window.addEventListener("online", poll);
+  return () => { clearInterval(timer); window.removeEventListener("online", poll); };
+}

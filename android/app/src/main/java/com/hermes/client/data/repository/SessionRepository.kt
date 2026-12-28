@@ -230,7 +230,8 @@ class SessionRepository(
     suspend fun listAllProfiles(): List<Session> {
         val context = accountSessions?.routingContext()
         val route = routeKey(context)
-        return coalesced("$LIST_ALL_KEY:$route", validate = true) {
+        val epoch = pinEpoch.get()
+        return coalesced("$LIST_ALL_KEY:$route:$epoch", validate = true) {
             requireRoute(route)
             val all = bindToRoute(
                 loadSessionPages(context, INTERNAL_SESSION_SOURCES),
@@ -239,6 +240,7 @@ class SessionRepository(
             requireRoute(route)
             // Only this method sets the loaded flag: it is the Chats list's "finished loading"
             // gate, and botSessions() populating the same cache must not satisfy it.
+            if (pinEpoch.get() != epoch) throw kotlinx.coroutines.CancellationException("Stale pin snapshot")
             listSnapshot = ListSnapshot(route, all, true)
             _loadedSessionTokens.value = all.sessionTokens()
             all.filter { it.isInteractive() }
@@ -291,13 +293,15 @@ class SessionRepository(
     suspend fun botSessions(): List<Session> {
         val context = accountSessions?.routingContext()
         val route = routeKey(context)
-        return coalesced("$BOT_LIST_KEY:$route") {
+        val epoch = pinEpoch.get()
+        return coalesced("$BOT_LIST_KEY:$route:$epoch") {
             requireRoute(route)
             val all = bindToRoute(
                 loadSessionPages(context, INTERNAL_SESSION_SOURCES),
                 context,
             ).filter { !it.archived && it.messageCount > 0 }
             requireRoute(route)
+            if (pinEpoch.get() != epoch) throw kotlinx.coroutines.CancellationException("Stale pin snapshot")
             listSnapshot = ListSnapshot(route, all, currentList()?.chatsLoaded == true)
             all
         }
@@ -389,6 +393,10 @@ class SessionRepository(
         val rows = LinkedHashMap<Pair<String?, String>, Session>()
         var offset = 0
         var previousPage: List<Pair<String?, String>>? = null
+        val previousPins by lazy {
+            currentList()?.rows.orEmpty().filter { it.pinned ?: it.previouslyPinned }
+                .associateBy { it.profile to it.id }
+        }
         fun requireSameRoute() {
             if (initialRoute != routeKey(accountSessions?.routingContext())) {
                 throw kotlinx.coroutines.CancellationException("Session list route changed")
@@ -407,7 +415,13 @@ class SessionRepository(
             }
             val width = page.limit ?: 500
             if (width !in 1..500) throw java.io.IOException("Invalid session list page width")
-            val mapped = page.sessions.map { it.toDomain() }
+            val mapped = page.sessions.map { dto ->
+                val row = dto.toDomain()
+                if (row.pinned != null || archivedOnly) row else {
+                    val last = previousPins[row.profile to row.id]
+                    row.copy(previouslyPinned = last != null && last.lineageRootId == row.lineageRootId)
+                }
+            }
             timing?.mark("list-page", "page=${pageIndex + 1} rows=${mapped.size}")
             val keys = mapped.map { it.profile to it.id }
             if (keys.isNotEmpty() && keys == previousPage) {
@@ -721,6 +735,29 @@ class SessionRepository(
     private fun routeKey(context: AccountRoutingContext?): String =
         cacheOwner() + (context?.let { "${it.accountId}:${it.deviceId}" } ?: "legacy")
 
+    // Separate reads started before a pin write from the mandatory post-write readback.
+    private val pinEpoch = java.util.concurrent.atomic.AtomicLong()
+
+    suspend fun setPinned(row: Session, pinned: Boolean) {
+        val context = checkNotNull(accountSessions?.routingContext())
+        val scope = routeKey(context)
+        val profile = requireNotNull(row.profile)
+        val root = row.lineageRootId ?: row.id
+        fun current(): Boolean = routeKey(accountSessions?.routingContext()) == scope &&
+            accountSessions?.transportRoutingContext() == context && row.deviceId == context.deviceId
+        check(current() && row.pinned == !pinned && !row.archived && !row.pendingLocalCreation)
+        val cached = checkNotNull(cachedSession(row.id, profile, row.deviceId))
+        check(cached.lineageRootId == row.lineageRootId && cached.pinned == row.pinned &&
+            cached.title == row.title && cached.runtimeRevision == row.runtimeRevision)
+        mutateFenced(root, profile, row.deviceId) { _, _ ->
+            try {
+                rest.writePin(root, profile, context.deviceId, pinned, current = ::current)
+            } finally {
+                pinEpoch.incrementAndGet()
+            }
+        }
+    }
+
     private val archiveInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     // All mutations carry the session's profile so the gateway hits the right per-profile DB
@@ -741,12 +778,14 @@ class SessionRepository(
         deviceId: String? = null,
     ) {
         val context = accountSessions?.routingContext()
+        val archiveOwner = routeKey(context)
+        val priorPin = if (archived) cachedSession(sessionId, profile, deviceId)?.takeIf { it.pinned == true } else null
         val canonicalProfile = profile?.takeIf { it.isNotBlank() } ?: "default"
         val key = "${routeKey(context)}:$canonicalProfile:$sessionId"
         if (!archiveInFlight.add(key)) throw SessionArchiveFailure(AppError(
             AppErrorCode.SESSION_ARCHIVE_REFUSED, false, "archive already in progress", "session_archive"))
         fun requireRoute() {
-            if (routeKey(context) != routeKey(accountSessions?.routingContext()) ||
+            if (archiveOwner != routeKey(accountSessions?.routingContext()) ||
                 (deviceId != null && context?.deviceId != deviceId)) {
                 throw kotlinx.coroutines.CancellationException("Archive device route changed")
             }
@@ -782,6 +821,26 @@ class SessionRepository(
                 },
             )
             requireRoute()
+            if (priorPin != null && context != null && priorPin.deviceId == context.deviceId && profile != null) {
+                val root = priorPin.lineageRootId ?: sessionId
+                try {
+                    // RPC archive preserves the pin. Check after taking the write fence so a
+                    // subsequent restore cannot silently lose its pin.
+                    rest.writePin(root, profile, context.deviceId, false, stillNeeded = {
+                        requireRoute()
+                        val row = loadSessionPages(context, emptySet(), archivedOnly = true).firstOrNull {
+                            it.archived && it.profile == profile && (it.lineageRootId ?: it.id) == root
+                        }
+                        checkNotNull(row?.pinned)
+                    }, current = { requireRoute(); true })
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    throw SessionArchiveFailure(AppError(AppErrorCode.SESSION_PIN_UNCONFIRMED, false, stage = "archive_pin"))
+                } finally {
+                    pinEpoch.incrementAndGet()
+                }
+            }
         } finally { archiveInFlight.remove(key) }
     }
     suspend fun delete(sessionId: String, profile: String?, deviceId: String? = null, rowRevision: Int? = null) {

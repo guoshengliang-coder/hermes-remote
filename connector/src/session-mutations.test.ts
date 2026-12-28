@@ -84,6 +84,8 @@ test("refused console completion does not report rename success", async () => {
 test("unknown mode does not write; malformed/combined PATCH is not adapted", async () => {
   const f = await fixture({ authority: "future" }); try {
     assert.equal((await sessionMutationResponse("DELETE", "/api/sessions/s1", undefined, f.auth, signal()))?.status, 409);
+    const pin = Buffer.from(JSON.stringify({ profile: "work", pinned: false, request_id: "r", expected_generation: 0, expected_revision: 3 }));
+    assert.equal(await sessionMutationResponse("PATCH", "/api/sessions/s1", pin, f.auth, signal()), undefined);
     assert.equal(await sessionMutationResponse("PATCH", "/api/sessions/s1", Buffer.from('{"title":"x","archived":true}'), f.auth, signal()), undefined);
     assert.deepEqual(f.calls, []);
   } finally { await f.close(); }

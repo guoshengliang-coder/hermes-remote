@@ -887,7 +887,7 @@ class ScreenshotTest {
                 "需要你处理", 2, com.hermes.client.ui.components.SectionTone.NEEDS_YOU, onToggle = {},
             )
             com.hermes.client.ui.components.SectionHeader(
-                "已置顶", 1, com.hermes.client.ui.components.SectionTone.PINNED, note = "仅此设备", onToggle = {},
+                "已置顶", 1, com.hermes.client.ui.components.SectionTone.PINNED, onToggle = {},
             )
             com.hermes.client.ui.components.SectionHeader(
                 "今天", 4, com.hermes.client.ui.components.SectionTone.TODAY, onToggle = {},

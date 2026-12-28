@@ -609,71 +609,31 @@ class SessionsViewModelTest {
         assertEquals(listOf("personal", "odos"), vm.state.value.sessions.map { it.profile })
     }
 
-    // T5: in the cross-profile list, a session is pinned by its OWN profile token — so a pin made
-    // in "odos" still reads as pinned even though the active profile is "personal". Keying by the
-    // active profile (the old behavior) would make cross-profile pins vanish.
-    @Test fun isPinned_keys_off_session_profile_not_active_profile() = runTest {
-        coEvery { sessionRepo.listAllProfiles() } returns emptyList()
-        val vm = buildVm() // active profile is "personal"
-        advanceUntilIdle()
-
-        val odosSession = session("s2", "client", profile = "odos")
-        assertTrue("odos pin matches the odos session", vm.isPinned(odosSession, setOf("odos/s2")))
-        assertFalse("a personal-scoped token must not match", vm.isPinned(odosSession, setOf("personal/s2")))
-    }
-
-    // T5: pinning uses the session's own profile token.
-    @Test fun togglePin_uses_session_profile_token() = runTest {
-        coEvery { sessionRepo.listAllProfiles() } returns emptyList()
+    @Test fun pinUsesOwningProfileAndRevealsOnlyAfterServerConfirmation() = runTest {
+        val row = session("s2", "client", "odos").copy(pinned = false, deviceId = "mac")
+        val updated = row.copy(pinned = true)
+        coEvery { sessionRepo.listAllProfiles() } returns listOf(row)
         val vm = buildVm()
         advanceUntilIdle()
-
-        vm.togglePin(session("s2", "client", profile = "odos"))
+        coEvery { sessionRepo.setPinned(row, true) } returns Unit
+        coEvery { sessionRepo.listAllProfiles() } returns listOf(updated)
+        vm.togglePin(row)
         advanceUntilIdle()
-        io.mockk.coVerify { pinStore.toggle("odos/s2") }
-    }
-
-    // Regression for HG-11. Seeding the pin set with emptySet() let the list render a frame that
-    // claimed there were no pins; the real set arrived a beat later and the 已置顶 section was
-    // inserted ABOVE a viewport LazyColumn had already anchored, so the pins looked lost until the
-    // user scrolled back up. null means "not read yet" and is what the screen gates its first
-    // frame on — an emptySet() seed here is the bug.
-    @Test fun pinnedTokens_start_unread_then_resolve() = runTest {
-        coEvery { sessionRepo.listAllProfiles() } returns emptyList()
-        every { pinStore.pinned } returns MutableStateFlow(setOf("personal/s1"))
-        val vm = buildVm()
-        advanceUntilIdle()
-
-        assertNull("pins must read as unread, never as 'no pins'", vm.pinnedTokens.value)
-
-        // Unconfined so the collector actually subscribes: WhileSubscribed only starts the
-        // upstream once someone is listening, which is exactly what the screen does.
-        val seen = mutableListOf<Set<String>?>()
-        backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
-            vm.pinnedTokens.collect { seen += it }
-        }
-        advanceUntilIdle()
-        assertEquals("a subscriber must resolve the unread seed", setOf("personal/s1"), seen.last())
-        assertNull("the first thing a subscriber sees is still 'unread'", seen.first())
-    }
-
-    // A pin lifts the row into a section above wherever the reader is standing, so the list has to
-    // follow it there; an unpin moves it back down into its recency group and needs no chase.
-    @Test fun only_pinning_asks_the_list_to_follow_the_session() = runTest {
-        coEvery { sessionRepo.listAllProfiles() } returns emptyList()
-        val vm = buildVm()
-        advanceUntilIdle()
-        assertEquals(0L, vm.pinRevealRequests.value)
-
-        coEvery { pinStore.toggle("personal/s1") } returns true
-        vm.togglePin(session("s1", "one"))
-        advanceUntilIdle()
+        io.mockk.coVerify(exactly = 1) { sessionRepo.setPinned(row, true) }
         assertEquals(1L, vm.pinRevealRequests.value)
-
-        coEvery { pinStore.toggle("personal/s1") } returns false
-        vm.togglePin(session("s1", "one"))
+        assertTrue(vm.state.value.sessions.single().pinned == true)
+        coEvery { sessionRepo.setPinned(updated, false) } throws java.io.IOException("offline")
+        vm.togglePin(updated)
         advanceUntilIdle()
-        assertEquals("unpinning must not yank the list", 1L, vm.pinRevealRequests.value)
+        assertEquals("HR-SESS-032", vm.rowMutationFailed.value?.code?.value)
+        assertEquals(1L, vm.pinRevealRequests.value)
+    }
+
+    @Test fun migrationRequiresMatchingDeviceProfileAndKnownFlag() {
+        val row = session("same", "one", "work").copy(deviceId = "mac", pinned = false)
+        val tokens = setOf(PinStore.token("work", "same", "mac"))
+        assertEquals(listOf(row), importablePins(tokens, listOf(row, row.copy(deviceId = "other"),
+            row.copy(profile = "home"), row.copy(pinned = null), row.copy(deviceId = null))))
     }
 
     // Archiving must carry the session's profile, or the gateway PATCH 404s against the wrong

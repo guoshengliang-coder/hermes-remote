@@ -3,6 +3,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { draftKey, saveDraft } from "../app/drafts";
 import { toAppError } from "../app/failures";
 import { defaultProjectPath } from "../app/localPrefs";
+import { writePin } from "../app/writePin";
 import { explicitProfile } from "../app/profile";
 import { basename, deriveProjects, disambiguatedLabels, projectKeyOf } from "../app/projects";
 import { isBotSession, isListable } from "../app/sources";
@@ -123,8 +124,17 @@ function ScopedSessionActionSheet({
     try {
       await work();
       if (archiveAbort.signal.aborted) return;
+      if (change === "archived" && session.pinned === true) {
+        try {
+          await writePin(client, deviceId, session, false, archiveAbort.signal, () => !archiveAbort.signal.aborted, true);
+        } catch {
+          if (archiveAbort.signal.aborted) return;
+          app.flash(appError("HR-SESS-032"));
+          done = null;
+        }
+        if (archiveAbort.signal.aborted) return;
+      }
       if (change === "deleted") {
-        if (pinned) app.togglePin(session);
         if (deviceId) saveDraft(draftKey(deviceId, session.id, conversationScope(app.account?.id, deviceId, profile, session.id)), "");
       }
       onClose();
@@ -282,11 +292,11 @@ function ScopedSessionActionSheet({
       ) : (
         <>
           <SheetAction
+            disabled={app.pinBusy === true}
             label={pinned ? t("取消置顶", "Unpin") : t("置顶", "Pin")}
             onClick={() => {
               app.togglePin(session);
               onClose();
-              app.flash(pinned ? t("已取消置顶", "Unpinned") : t("已置顶（仅此设备）", "Pinned on this device"));
             }}
           />
           {canManage ? <SheetAction label={t("重命名", "Rename")} onClick={() => setStep("rename")} /> : null}

@@ -1,3 +1,9 @@
+HG-296 reads pins from the selected Hermes backend. While the list is visible it checks
+every 15 seconds under normal conditions. Old local pins are offered for explicit import,
+which affects everyone sharing that Mac and profile. Unmatched records are never uploaded.
+If HR-SESS-032 appears, refresh and verify the server state before another edit. Requires
+a Hermes version supporting fenced pin writes. See ../docs/HERMES_CONTRACT.md.
+
 Assistant replies use 18sp text with a 30sp line height and a centered 612dp reading column.
 Code blocks and table edges align with prose. Wide tables can expand to fit their columns.
 Chat tables use 17sp text and adapt short two-column status tables to wide screens.
@@ -71,8 +77,8 @@ and large fonts. Original-device verification remains in `../docs/ANDROID_SMOKE.
 This source change does not allocate or publish an APK.
 
 HG-251 filters internal and empty sessions before the upstream list window and reads all pages
-before replacing the complete Chats/Bots cache. Older phone-local pins are included without a
-pin migration. Archive keeps its own source filters; profile errors and interrupted/stale-route
+before replacing the complete Chats/Bots cache. HG-296 uses Hermes pins. The previous phone store is
+only used to offer a one-time selection for a matching Mac and profile. Archive keeps its own source filters; profile errors and interrupted/stale-route
 loads cannot publish partial lists. See `../docs/HG_251_SESSION_LIST.md` for the reproduced
 10-chat incident, regression coverage and physical-device acceptance. No APK is published here.
 

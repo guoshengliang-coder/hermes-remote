@@ -20,11 +20,12 @@ export async function loadProfileSessionPages(
         hermesPaths.sessions + "?limit=100&offset=0&order=recent", { signal });
       return Array.isArray(fallback?.sessions) ? fallback.sessions : [];
     }
-    const page = body?.sessions ?? [];
+    if (body.errors?.length || !Array.isArray(body.sessions) || offset >= 500 * 200) throw new Error("incomplete session list");
+    const page = body.sessions;
     const before = rows.size;
     for (const row of page) rows.set(pinToken(row), row);
     if (page.length < limit || offset + limit >= (body.total ?? Infinity)) break;
-    if (body.total == null && rows.size === before) break;
+    if (rows.size === before) throw new Error("session cursor stalled");
   }
   return Array.from(rows.values());
 }

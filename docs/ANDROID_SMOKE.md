@@ -1507,3 +1507,19 @@ for access revocation and data freshness, and a realistic validation fixture.
 1. 在普通手机和折叠屏上查看包含连续段落、独立加粗小标题、内联加粗、嵌套列表与代码的流式回复。标题靠近后文，折叠再展开仍停留在原段落，宽屏标题、正文、代码块及两列、三列表格外框左右对齐。六列以上宽表按需扩展，超出屏幕可横滑，长代码横滑不带动正文。
 2. 分别查看「能力／当前状态」短标签表、长标签表和多列普通表。前者宽屏首列约三分之一，窄屏等分；三者都要检查横竖分隔线，表头至末行对齐且贯穿多行内容。放大系统字体，检查长内容换行、横滑、链接和搜索高亮定位。
 3. 对照复制 TSV、全屏查看、保存 PNG 和分享长图，检查各行列内容完整，图片、工具栏和输入框没有遮住正文。
+
+## HG-296 · Shared pin acceptance (device and official Desktop verification pending)
+
+Use disposable accounts, profiles and sessions. Never run migration on real user data.
+Connect two phones, a browser and official Desktop to one test Mac. Pin and unpin in each
+direction. Check the list and search marker, chat menu, priority order and grouping without
+pull-to-refresh. Measure PC refresh separately. With GO foregrounded expect the next normal
+15-second check plus transport latency. Check resume, reconnect, switching accounts and Macs,
+a second profile with an equal ID, an older pin beyond row 500, a compressed conversation and
+reinstall. Measure transferred size on a large list and verify no background polling.
+Seed old per-device pins. Confirm only selected matches import, skip stays skipped, partial
+failure permits manual recovery and restarting does not replay. Simulate missing flags, old
+Gateway, timeout, wrong acknowledgement and changed revision. Verify HR-SESS-032, read-only
+refresh and no stale success. Archive and restore a pinned chat, verify no local resurrection.
+Force a concurrent restore before the follow-up clear and check for a refusal. Delete a pinned
+chat and verify no subsequent PATCH. Check light/dark, large fonts and screen-reader labels.

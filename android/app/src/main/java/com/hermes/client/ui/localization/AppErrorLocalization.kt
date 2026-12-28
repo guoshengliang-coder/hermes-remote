@@ -262,6 +262,10 @@ fun AppError.localizedSummary(language: AppLanguage): String = when (code) {
             localized(language, "归档状态尚未确认，请刷新列表核对后再操作。", "The archive state is unconfirmed. Refresh the list before another action.")
         AppErrorCode.SESSION_MUTATION_UNCONFIRMED ->
             localized(language, "操作结果尚未确认，请刷新列表核对后再操作。", "The operation outcome is unconfirmed. Refresh the list before another action.")
+        AppErrorCode.SESSION_PIN_IMPORT_STORAGE ->
+            localized(language, "无法保存导入进度，重启后可能再次提示。", "Could not save import progress. You may be prompted again after restart.")
+        AppErrorCode.SESSION_PIN_UNCONFIRMED ->
+            localized(language, "无法确认置顶状态，请刷新列表并检查 Hermes 版本。", "Could not confirm pin status. Refresh the list and check your Hermes version.")
         AppErrorCode.SESSION_DELETE_IN_USE ->
             localized(language, "此会话仍在使用，暂时无法删除。", "This session is still in use and cannot be deleted yet.")
         AppErrorCode.SESSION_MUTATION_REFUSED ->

@@ -128,7 +128,6 @@ fun SessionsScreen(
         sessions = rawState.sessions.filter { (it.profile ?: "default") !in hidden && (filter == null || (it.profile ?: "default") in filter.orEmpty()) },
         botSessions = rawState.botSessions.filter { (it.profile ?: "default") !in hidden },
     )
-    val pinnedTokens by vm.pinnedTokens.collectAsStateWithLifecycle()
     val health by vm.health.collectAsStateWithLifecycle()
     val viewMode by vm.viewMode.collectAsStateWithLifecycle()
     val showBots = remember(state.configuredChannels, state.botSessions) {
@@ -154,6 +153,29 @@ fun SessionsScreen(
     val language = LocalAppLanguage.current
     val refreshingScopes by vm.refreshingScopes.collectAsStateWithLifecycle()
     val refreshScope = vm.roleFilterScope()
+    val pinLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(vm, pinLifecycle, refreshScope, viewMode) {
+        pinLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            var interval = 15_000L
+            while (true) {
+                kotlinx.coroutines.delay(interval)
+                interval = if (vm.checkPins(viewMode == ViewMode.BOTS)) 15_000L else (interval * 2).coerceAtMost(120_000L)
+            }
+        }
+    }
+    val rowMutationFailed by vm.rowMutationFailed.collectAsStateWithLifecycle()
+    val legacy by vm.legacyPins.collectAsStateWithLifecycle()
+    val pinBusy by vm.pinBusy.collectAsStateWithLifecycle()
+    if (legacy.isNotEmpty() && !state.loading && state.error == null && rowMutationFailed == null) {
+        androidx.compose.runtime.key(refreshScope) {
+            val owner = vm.pinDeviceId
+            val candidates = (state.sessions + state.botSessions)
+                .filter { it.deviceId == owner }.distinctBy { it.profile to it.id }
+            LegacyPinImport(vm.pinDeviceName, legacy, candidates, pinBusy) {
+                rows, chosen -> vm.importPins(rows, chosen)
+            }
+        }
+    }
     val changedScope by vm.changedScope.collectAsStateWithLifecycle()
     val refreshing = refreshScope in refreshingScopes && changedScope == refreshScope && viewMode == ViewMode.SESSIONS
     LaunchedEffect(state.error, viewMode) {
@@ -254,7 +276,6 @@ fun SessionsScreen(
 
     // A refused row action (archive / rename / delete) used to be swallowed silently (HG-250);
     // the row stays as it was, and the refusal is named once.
-    val rowMutationFailed by vm.rowMutationFailed.collectAsStateWithLifecycle()
     LaunchedEffect(rowMutationFailed) {
         rowMutationFailed?.takeUnless(::isArchiveFailure)?.let { failure ->
             Toast.makeText(context, failure.localizedSummary(language), Toast.LENGTH_SHORT).show()
@@ -353,16 +374,7 @@ fun SessionsScreen(
                             // instant. It re-reads whenever the sessions reload — which ON_RESUME
                             // and the segment switch already do.
                             val nowMs = remember(state.botSessions) { System.currentTimeMillis() }
-                            // Unlike the Chats segment this does NOT hold the first frame back on
-                            // `pinnedTokens == null`. That gate exists because a 已置顶 section
-                            // arriving late is INSERTED above the reader's anchor row and carries
-                            // the pinned rows off screen with it (HG-11). This segment groups by
-                            // channel and has no such section, so a pin resolving a frame later
-                            // only adds a glyph to a row that is already where it belongs.
-                            val isPinned = { s: Session ->
-                                com.hermes.client.data.repository.PinStore.token(s.profile, s.id, s.deviceId) in
-                                    (pinnedTokens ?: emptySet())
-                            }
+                            val isPinned = { s: Session -> s.pinned ?: s.previouslyPinned }
                             // Collapsible, keyed by channel — the same `rememberSaveable` list the
                             // Chats segment uses, not a second mechanism.
                             var collapsed by androidx.compose.runtime.saveable.rememberSaveable {
@@ -523,30 +535,13 @@ fun SessionsScreen(
                 // inserts ABOVE the viewport. Unlike an unsolicited promotion this one was asked
                 // for, so follow it up unconditionally instead of offering a pill (HG-11).
                 val pinReveals by vm.pinRevealRequests.collectAsStateWithLifecycle()
-                // Seeded with the count as it stands, so only a pin made while this list is on
-                // screen scrolls it. The counter outlives the screen; without the seed, coming
-                // back from a chat would replay the last pin and yank the reader to the top.
-                var handledPinReveals by remember { mutableStateOf(pinReveals) }
-                LaunchedEffect(pinReveals) {
-                    if (pinReveals != handledPinReveals) {
-                        handledPinReveals = pinReveals
-                        onRevealHandled()
-                        sessionsListState.animateScrollToItem(0)
-                    }
-                }
                 Box(Modifier.fillMaxSize()) {
                     // Delegated properties do not smart-cast; the local also makes the
                     // "pins, drafts and unsent sends are known from here down" boundary explicit.
-                    val pins = pinnedTokens
                     val drafts = draftTokens
                     val unsent = unsentTokens
                     when {
-                        // Pins unread: rendering now would draw a list with no 已置顶 section and
-                        // then insert one above the viewport a beat later (HG-11). Drafts join the
-                        // same gate rather than opening a second one — a 「草稿」 marker appearing a
-                        // frame after its row is the same defect, one size smaller. So does 未发送
-                        // (HG-49), which is read off disk by the same kind of store.
-                        pins == null || drafts == null || unsent == null ||
+                        drafts == null || unsent == null ||
                             (state.loading && sessionsWithPendingSends.isEmpty()) ->
                             com.hermes.client.ui.components.ListLoadingState()
                         state.error != null && sessionsWithPendingSends.isEmpty() -> com.hermes.client.ui.components.ErrorState(
@@ -561,9 +556,7 @@ fun SessionsScreen(
                                 onAction = { creator.create(null) },
                             )
                         else -> {
-                            val isPinned = { s: Session ->
-                                com.hermes.client.data.repository.PinStore.token(s.profile, s.id, s.deviceId) in pins
-                            }
+                            val isPinned = { s: Session -> s.pinned ?: s.previouslyPinned }
                             val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
                             val rowKeys = androidx.compose.runtime.rememberUpdatedState(
                                 remember(sessionsWithPendingSends) {
@@ -600,6 +593,8 @@ fun SessionsScreen(
                                 selectedDevice = selectedDevice,
                                 selectedProfile = selectedProfile,
                                 listState = sessionsListState,
+                                pinReveal = pinReveals,
+                                pinTarget = vm.pinRevealTarget,
                                 returnedSend = returnedSend,
                                 onRevealHandled = onRevealHandled,
                                 onOpen = { openExisting(it) },

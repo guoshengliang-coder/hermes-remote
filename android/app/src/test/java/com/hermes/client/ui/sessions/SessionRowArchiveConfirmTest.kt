@@ -110,6 +110,28 @@ class SessionRowArchiveConfirmTest {
         compose.onNodeWithText("删除会话？").assertExists()
         assertEquals(0, deleted)
     }
+    @OptIn(ExperimentalRoborazziApi::class)
+    @Test fun legacyPinsRequireExplicitSelection() {
+        val row = session.copy(deviceId = "mac", pinned = false)
+        val key = com.hermes.client.data.repository.PinStore.token(row.profile, row.id, row.deviceId)
+        var selected: Set<String>? = null
+        compose.setContent {
+            InChinese {
+                HermesTheme(darkTheme = false) {
+                    LegacyPinImport("Mac mini", setOf(key), listOf(row), false) { _, choices -> selected = choices }
+                }
+            }
+        }
+        compose.onNodeWithText("导入所选").assertIsNotEnabled()
+        compose.onNodeWithText("personal · 查看昨天公司数据").performClick()
+        val image = File("build/outputs/hg296/pins.png")
+        image.parentFile?.mkdirs()
+        compose.onNode(isDialog()).captureRoboImage(image.absolutePath,
+            roborazziOptions = RoborazziOptions(taskType = RoborazziTaskType.Record))
+        compose.onNodeWithText("导入所选").performClick()
+        assertEquals(setOf(key), selected)
+    }
+
     @Test fun pending_archive_light() = checkPendingArchive(dark = false)
     @Test fun pending_archive_app_dark_system_light() = checkPendingArchive(dark = true)
 

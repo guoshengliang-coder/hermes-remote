@@ -35,6 +35,10 @@ data class Session(
     val chatType: String? = null,
     /** Upstream's mutation fence; echo it as `expected_revision` on archive/rename/delete. */
     val runtimeRevision: Int? = null,
+    val pinned: Boolean? = null,
+    /** Display hint only when a subsequent response omits pinned. Never a write source. */
+    val previouslyPinned: Boolean = false,
+    val lineageRootId: String? = null,
     val pendingLocalCreation: Boolean = false,
     val pendingCreationUnconfirmed: Boolean = false,
     val localSendInProgress: Boolean = false,

@@ -14,7 +14,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
-/** Exercises the real HTTP query and repository together, including an old phone-local pin. */
+/** Exercises the real HTTP query and repository together, including a server pin older than the first page. */
 class SessionListPagingTest {
     @get:Rule val serverRule = MockWebServerRule()
     private fun repo() = SessionRepository(
@@ -22,8 +22,8 @@ class SessionListPagingTest {
             testAccountConnection(serverRule.server.url("/").toString().trimEnd('/'))
         }, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
     )
-    private fun row(id: String, profile: String = "default", source: String = "desktop", archived: Boolean = false) =
-        """{"id":"$id","profile":"$profile","source":"$source","message_count":3,"archived":$archived}"""
+    private fun row(id: String, profile: String = "default", source: String = "desktop", archived: Boolean = false, pinned: Boolean = false) =
+        """{"id":"$id","profile":"$profile","source":"$source","message_count":3,"archived":$archived,"pinned":$pinned}"""
     private fun page(rows: List<String>, total: Int, offset: Int = 0) {
         serverRule.server.enqueue(MockResponse.Builder().code(200).body(
             """{"sessions":[${rows.joinToString(",")}],"total":$total,"offset":$offset,"limit":500,"errors":[]}""",
@@ -40,15 +40,14 @@ class SessionListPagingTest {
         ))
     }
 
-    @Test fun reads_beyond_500_and_restores_a_local_pin_on_the_later_page_after_cold_start() = runTest {
-        val oldPin = setOf(PinStore.token("default", "old-pinned"))
+    @Test fun reads_beyond_500_and_restores_a_server_pin_after_cold_start() = runTest {
         repeat(2) {
             page((0 until 500).map { row("s$it") }, 501)
-            page(listOf(row("old-pinned")), 501, 500)
+            page(listOf(row("old-pinned", pinned = true)), 501, 500)
             val rows = repo().listAllProfiles()
             assertEquals(501, rows.size)
             assertEquals(listOf("old-pinned"), rows.filter {
-                PinStore.token(it.profile, it.id, it.deviceId) in oldPin
+                it.pinned == true
             }.map { it.id })
             assertEquals("0", serverRule.server.takeRequest().url.queryParameter("offset"))
             assertEquals("500", serverRule.server.takeRequest().url.queryParameter("offset"))

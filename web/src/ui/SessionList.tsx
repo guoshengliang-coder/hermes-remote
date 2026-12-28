@@ -17,6 +17,8 @@ import { createListRefresher, type ListRefresher } from "../app/listRefresh";
 import { defaultProjectPath } from "../app/localPrefs";
 import { useProfileNames, useProfilePreferences } from "../app/profilePreferences";
 import { explicitProfile } from "../app/profile";
+import { watchPinChanges } from "../app/listRefresh";
+import { LegacyPinImport } from "./LegacyPinImport";
 import { pinToken } from "../app/pins";
 import { deriveProjects, disambiguatedLabels, inProject, basename } from "../app/projects";
 import { navigate } from "../app/router";
@@ -42,7 +44,7 @@ import { SessionRow } from "./SessionRow";
 
 const GROUP_LABEL: Record<GroupId, [string, string]> = {
   "needs-you": ["需要你处理", "Needs you"],
-  pinned: ["已置顶 · 仅此设备", "Pinned · this device"],
+  pinned: ["已置顶", "Pinned"],
   today: ["今天", "Today"],
   yesterday: ["昨天", "Yesterday"],
   recent: ["前 7 天", "Previous 7 days"],
@@ -67,7 +69,10 @@ export function loadSessions(
   const pending = requests.get(deviceId);
   if (pending) {
     if (!afterMutation) return pending.promise;
-    const fresh = () => loadSessions(client, deviceId);
+    const fresh = () => {
+      pending.controller.signal.throwIfAborted();
+      return loadSessions(client, deviceId);
+    };
     return pending.promise.then(fresh, fresh);
   }
   const controller = new AbortController();
@@ -161,16 +166,16 @@ export function SessionList() {
     listReturn.restore();
   });
   const deviceId = device?.deviceId ?? null;
-  const offline = device ? device.connector?.online === false : false;
+  const offline = !hasListResult && device?.connector?.online === false;
   const filter = app.projectFilter;
   const defaultProject = deviceId ? defaultProjectPath(deviceId) : null;
 
   async function refresh() {
     if (!deviceId) return;
-    setError(null);
     try {
       const rows = await loadSessions(client, deviceId);
       if (disposed.current) return;
+      setError(null);
       app.setSessions(rows);
       setHasListResult(true);
       setNow(Date.now());
@@ -205,6 +210,10 @@ export function SessionList() {
       clearInterval(tick);
     };
   }, [deviceId]);
+
+  useEffect(() => {
+    if (paneActive && deviceId) return watchPinChanges(() => refresher.current?.now(true), !!error);
+  }, [paneActive, deviceId, !!error]);
 
   const previouslyVisible = useRef(paneActive);
   useEffect(() => {
@@ -286,6 +295,21 @@ export function SessionList() {
     }
   }, [projection]);
   const groups = useMemo(() => groupSessions(projection.sessions, app.needsYou, now, app.isPinned), [projection, app.needsYou, now, app.isPinned]);
+  const lastPinReveal = useRef(app.pinReveal);
+  useLayoutEffect(() => {
+    const target = app.pinReveal;
+    if (!target || lastPinReveal.current === target) return;
+    const group = groups.find(g => g.sessions.some(row => pinToken(row) === target.token));
+    if (paneActive && group && app.collapsed.has(group.id)) {
+      app.toggleGroup(group.id);
+      return;
+    }
+    lastPinReveal.current = target;
+    if (!paneActive || !group) return;
+    const index = group.sessions.findIndex(row => pinToken(row) === target.token);
+    scrollPort.current?.querySelectorAll(`.group-${group.id} .session-row`)[index]?.scrollIntoView?.({ block: "nearest" });
+  }, [app.pinReveal, app.collapsed, paneActive, groups]);
+
   const drafts = useMemo(() => new Set(visibleSessions.filter(row => {
     if (!deviceId) return false;
     const owner = explicitProfile(row);
@@ -307,6 +331,8 @@ export function SessionList() {
 
   return (
     <div class="page list-page">
+      {paneActive && device && !offline && !error && !app.pinBusy && app.importPins &&
+        <LegacyPinImport key={sendOwner} rows={visibleSessions} device={device} apply={app.importPins} />}
       <header class="topbar">
         {searching ? <BackClose onClose={closeSearch} active={paneActive} /> : null}
         {searching ? (
@@ -396,6 +422,7 @@ export function SessionList() {
       <div class="page-scroll" ref={scrollPort}>
         <main class="content">
           {!searching ? <HealthStrip /> : null}
+          {error && app.sessions.length > 0 && !offline ? <ErrorNotice error={error} language={language} onRetry={() => refresher.current?.now()} variant="banner" /> : null}
           {offline ? <ErrorNotice error={appError("HR-CONN-005")} language={language} onRetry={() => refresher.current?.now()} variant="banner" /> : null}
           {!searching && segment === "chats" ? sendRows.filter((row, index) =>
             !prefs.hidden(row.profile) && (profileFilter === null || roleIncluded(profileFilter, names, row.profile)) &&

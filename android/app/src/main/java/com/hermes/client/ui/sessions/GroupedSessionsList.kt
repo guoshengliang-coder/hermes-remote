@@ -44,21 +44,45 @@ internal fun GroupedSessionsList(
     onArchive: suspend (Session) -> com.hermes.client.data.error.AppError?,
     onDelete: suspend (Session) -> com.hermes.client.data.error.AppError?,
     onRefreshMutation: () -> Unit = {},
+    pinReveal: Long = 0L,
+    pinTarget: Session? = null,
 ) {
     val language = LocalAppLanguage.current
     val (needsYou, others) = splitNeedsYou(sessions) { runtimeFor(it)?.phase }
     val pinned = others.filter(isPinned)
     val groups = groupByRecency(others.filterNot(isPinned), nowMs)
     var collapsed by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var lastReveal by androidx.compose.runtime.remember { mutableStateOf(pinReveal) }
     val sections = listOf(
         SessionListSection("needs", localized(language, "需要你处理", "Needs you"), SectionTone.NEEDS_YOU, needsYou),
-        SessionListSection("pinned", localized(language, "已置顶", "Pinned"), SectionTone.PINNED, pinned,
-            localized(language, "仅此设备", "Device only")),
+        SessionListSection("pinned", localized(language, "已置顶", "Pinned"), SectionTone.PINNED, pinned),
         SessionListSection("today", localized(language, "今天", "Today"), SectionTone.TODAY, groups.today),
         SessionListSection("yesterday", localized(language, "昨天", "Yesterday"), SectionTone.YESTERDAY, groups.yesterday),
         SessionListSection("week", localized(language, "前 7 天", "Previous 7 days"), SectionTone.RECENT, groups.week),
         SessionListSection("earlier", localized(language, "更早", "Earlier"), SectionTone.OLDER, groups.earlier),
     )
+    // Seed the counter when entering this list. Only a new local confirmation moves the viewport.
+    LaunchedEffect(pinReveal) {
+        if (lastReveal == pinReveal || pinTarget == null) return@LaunchedEffect
+        lastReveal = pinReveal
+        var index = 0
+        for (section in sections) {
+            if (section.sessions.isEmpty()) continue
+            index++ // header
+            val row = section.sessions.indexOfFirst {
+                it.profile == pinTarget.profile && it.deviceId == pinTarget.deviceId &&
+                    (it.lineageRootId ?: it.id) == (pinTarget.lineageRootId ?: pinTarget.id)
+            }
+            if (row >= 0) {
+                onRevealHandled()
+                collapsed = collapsed - section.id
+                withFrameNanos { }
+                listState.animateScrollToItem(if (row == 0) index - 1 else index + row)
+                break
+            }
+            if (section.id !in collapsed) index += section.sessions.size
+        }
+    }
     // Derive the index from exactly the same headers and expanded rows as LazyColumn.
     // A restored cache may still contain the target at its old position.
     if (returnedSend != null) {
@@ -88,7 +112,6 @@ internal fun GroupedSessionsList(
             item(key = "h-${section.id}") {
                 SectionHeader(
                     section.label, section.sessions.size, section.tone,
-                    note = section.note,
                     collapsed = section.id in collapsed,
                     onToggle = {
                         collapsed = if (section.id in collapsed) collapsed - section.id else collapsed + section.id
@@ -146,7 +169,6 @@ private data class SessionListSection(
     val label: String,
     val tone: SectionTone,
     val sessions: List<Session>,
-    val note: String? = null,
 )
 
 /** Bundle-saveable, unambiguous UI identity; no group/state/title/timestamp or disk-key migration. */

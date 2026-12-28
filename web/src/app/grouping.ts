@@ -6,7 +6,7 @@ import type { SessionListItem } from "../hermes/types";
 // windows in local time — today = [today 00:00, now]; yesterday = [yesterday 00:00, today 00:00),
 // where yesterday's midnight is a CALENDAR day (DST-safe); last 7 days = [today 00:00 − 7×24h,
 // yesterday 00:00); everything else, including rows without a timestamp, is older. Pinned rows
-// (this browser's pins, app/pins.ts) sit between needs-you and today; a pinned session that needs
+// (from the owning Hermes profile) sit between needs-you and today; a pinned session that needs
 // you shows under needs-you, once.
 
 export type GroupId = "needs-you" | "pinned" | "today" | "yesterday" | "recent" | "older";

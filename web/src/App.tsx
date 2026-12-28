@@ -39,7 +39,8 @@ import { clearAllDrafts } from "./app/drafts";
 import { clearPrompts } from "./app/prompts";
 import { clearLocalPrefs } from "./app/localPrefs";
 import { clearMediaCache } from "./app/mediaCache";
-import { clearAllPins, loadPins, pinToken, savePins, togglePin } from "./app/pins";
+import { writePin } from "./app/writePin";
+import { clearAllPins, displayedPins, pinRoot, pinToken, retirePin } from "./app/pins";
 import { clearPageSnapshots, currentRoute, navigate, useRoute, type Route } from "./app/router";
 import {
   AppContext,
@@ -62,7 +63,8 @@ import { SessionToast } from "./ui/SessionToast";
 import { ConversationWorkspace } from "./ui/ConversationWorkspace";
 import { clearConversationMemory } from "./app/conversationMemory";
 import { StartupContext } from "./startup/readiness";
-import { cancelSessionLoads } from "./ui/SessionList";
+import { Sheet, SheetAction } from "./ui/Sheet";
+import { cancelSessionLoads, loadSessions } from "./ui/SessionList";
 
 // App shell: capability gate → web session → sign-in → Mac → routes.
 
@@ -133,7 +135,7 @@ export function App() {
   const [device, setDevice] = useState<AccountDevice | null>(null);
   useEffect(() => { discardChatSends(account?.id, device?.deviceId); }, [account?.id, device?.deviceId]);
   const [sessions, setSessions] = useState<SessionListItem[]>(UNLOADED_SESSIONS);
-  const sessionListScope = useMemo(() => ({}), [account?.id, device?.deviceId]);
+  const sessionListScope = useMemo(() => ({}), [account?.id, device?.deviceId, device?.generation]);
   const currentSessionListScope = useRef(sessionListScope);
   currentSessionListScope.current = sessionListScope;
   const [inbox, dispatchInbox] = useReducer(reduceInbox, initialInbox);
@@ -144,7 +146,20 @@ export function App() {
   const profileCatalog = useProfileCatalog(client, account?.id, device?.deviceId);
   const profileDisplay = useScopedProfilePreferences(account?.id, device?.deviceId, profileCatalog);
   const [toast, setToast] = useState<{ id: string; profile: string | null; deviceId: string; title: string; waiting: boolean; event: LifecycleEvent["event"] } | null>(null);
-  const [pinVersion, setPinVersion] = useState(0);
+  const [pinReveal, setPinReveal] = useState<{ token: string }>();
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinFailed, setPinFailed] = useState(false);
+  const pinAbort = useMemo(() => new AbortController(), [sessionListScope]);
+  const livePinAbort = useRef(pinAbort);
+  livePinAbort.current = pinAbort;
+  const pinLock = useRef<AbortController | null>(null);
+  const currentRows = useRef(sessions);
+  currentRows.current = sessions;
+  useEffect(() => {
+    setPinBusy(false);
+    setPinFailed(false);
+    return () => pinAbort.abort();
+  }, [pinAbort]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<GroupId>>(new Set());
   const [projectFilter, setProjectFilter] = useState<ProjectFilter | null>(null);
   const [listSearchSeed, setListSearchSeed] = useState<string | null>(null);
@@ -289,6 +304,9 @@ export function App() {
     });
     void boot();
     const unsubscribe = client.onSignedOut((error) => {
+      livePinAbort.current.abort();
+      cancelSessionLoads(client);
+      clearAllPins();
       bootRequest.current++;
       profileSync.current?.stop();
       profileSync.current = null;
@@ -311,6 +329,7 @@ export function App() {
     });
     const remoteLogout = (event: StorageEvent) => {
       if (event.key !== PROFILE_SYNC_LOGOUT || !event.newValue || event.newValue === event.oldValue) return;
+      livePinAbort.current.abort();
       // This signal is shared with the durable queue. Hide private state even if this tab is
       // offline; do not sign the server out again or rebroadcast a new logout generation.
       modelSync.current?.stop();modelSync.current=null;setModelSyncView(undefined);
@@ -496,6 +515,8 @@ export function App() {
 
   const signOut = useCallback(async () => {
     signingOut.current = true;
+    livePinAbort.current.abort();
+    cancelSessionLoads(client);
     discardChatSends();
     discardSendFeedback();
     profileSync.current?.stop();
@@ -513,6 +534,7 @@ export function App() {
       await disablePush(client).catch(() => undefined);
       await client.signOut().catch(() => undefined);
     } finally {
+      cancelSessionLoads(client);
       clearPushTarget();
       await clearCaches();
       clearAllPins();
@@ -582,6 +604,8 @@ export function App() {
     pickerRequest.current++;
     setPickingDevice(false);
     if (device?.deviceId === chosen.deviceId) return;
+    livePinAbort.current.abort();
+    cancelSessionLoads(client);
     discardChatSends(account?.id, chosen.deviceId);
     discardSendFeedback(account?.id, chosen.deviceId);
     setPushRoute(null);
@@ -593,19 +617,88 @@ export function App() {
     setPhase({ name: "ready" });
   }
 
-  // Pins are read synchronously for the chosen Mac, so the list never paints a "no pins" frame first
-  // and then jumps (DESIGN §5.2, HG-11).
   const deviceId = device?.deviceId ?? null;
-  const pins = useMemo(() => (deviceId ? loadPins(deviceId) : new Set<string>()), [deviceId, pinVersion]);
-  const isPinned = useCallback((session: SessionListItem) => pins.has(pinToken(session)), [pins]);
-  const togglePinFor = useCallback(
-    (session: SessionListItem) => {
-      if (!deviceId) return;
-      savePins(deviceId, togglePin(loadPins(deviceId), pinToken(session)));
-      setPinVersion((v) => v + 1);
-    },
-    [deviceId],
-  );
+  const pinCache = useMemo(() => ({ last: new Set<string>() }), [sessionListScope]);
+  const pinnedTokens = useMemo(() => displayedPins(sessions, pinCache.last), [sessions, pinCache]);
+  useEffect(() => { pinCache.last = pinnedTokens; }, [pinCache, pinnedTokens]);
+  const isPinned = useCallback((row: SessionListItem) => pinnedTokens.has(pinToken(row)), [pinnedTokens]);
+  const pinScopeActive = () => !pinAbort.signal.aborted && currentSessionListScope.current === sessionListScope;
+  async function applyPins(rows: SessionListItem[], selected?: Set<string>) {
+    if (!deviceId || !pinScopeActive() || pinLock.current === pinAbort) return;
+    pinLock.current = pinAbort;
+    setPinBusy(true);
+    // Capture the requested direction from the visible menu before any asynchronous resolution.
+    const target = selected !== undefined || !rows.some(isPinned);
+    let failed = false;
+    let revealToken: string | undefined;
+    let storageFailed = false;
+    let attempted = false;
+    try {
+      const expected = new Map<string, boolean>();
+      for (let row of rows) {
+        if (!pinScopeActive()) return;
+        if (!selected && row.pinned === undefined) {
+          const lookup = await loadSessions(client, deviceId, { afterMutation: true });
+          if (!pinScopeActive()) return;
+          setSessions(lookup);
+          currentRows.current = lookup;
+          // An unknown flag may still have a warm marker. Never invert a fresh status.
+          const found = lookup.find(s => pinToken(s) === pinToken(row));
+          if ((!row.profile && !row.is_default_profile) || typeof found?.pinned !== "boolean") throw new Error("pin status unknown");
+          if (found.pinned === target) continue;
+          row = found;
+        }
+        const token = pinToken(row);
+        const matches = () => pinScopeActive() && currentRows.current.some(current =>
+          pinToken(current) === token && pinRoot(current) === pinRoot(row) && current.pinned === row.pinned &&
+          (!selected || (current.title === row.title && current.runtime_revision === row.runtime_revision)));
+        try {
+          if (!selected || (selected.has(token) && row.pinned === false)) {
+            attempted = true;
+            await writePin(client, deviceId, row, target, pinAbort.signal, matches);
+            expected.set(JSON.stringify([row.is_default_profile ? "default" : row.profile, pinRoot(row)]), target);
+          }
+          if (pinScopeActive() && !retirePin(deviceId, token)) storageFailed = true;
+        } catch {
+          failed = true;
+        }
+      }
+      if (attempted && pinScopeActive()) {
+        const fresh = await loadSessions(client, deviceId, { afterMutation: true });
+        if (pinScopeActive()) {
+          setSessions(fresh);
+          for (const row of fresh) {
+            const key = JSON.stringify([row.is_default_profile ? "default" : row.profile, pinRoot(row)]);
+            if (expected.has(key) && expected.get(key) === row.pinned) {
+              if (target) revealToken ??= pinToken(row);
+              expected.delete(key);
+            }
+          }
+          if (expected.size) failed = true;
+        }
+      }
+    } catch {
+      failed = true;
+    } finally {
+      if (pinScopeActive()) {
+        pinLock.current = null;
+        setPinBusy(false);
+        setPinFailed(failed);
+        if (storageFailed) flash(appError("HR-SESS-033"));
+        if (attempted && !failed && !storageFailed) {
+          if (revealToken) setPinReveal({ token: revealToken });
+          flash(target ? t("已置顶", "Pinned") : t("已取消置顶", "Unpinned"));
+        }
+      }
+    }
+  }
+  async function refreshPins() {
+    if (!deviceId) return;
+    try {
+      const fresh = await loadSessions(client, deviceId, { afterMutation: true });
+      if (pinScopeActive()) { setSessions(fresh); setPinFailed(false); }
+    } catch { if (pinScopeActive()) setPinFailed(true); }
+  }
   const toggleGroup = useCallback((id: GroupId) => {
     setCollapsed((prev) => {
       const next = new Set(prev);
@@ -671,7 +764,10 @@ export function App() {
       if (currentSessionListScope.current === sessionListScope) setSessions(rows);
     },
     isPinned,
-    togglePin: togglePinFor,
+    togglePin: row => void applyPins([row]),
+    importPins: (rows, selected) => void applyPins(rows, selected),
+    pinBusy: pinBusy || pinFailed,
+    ...(pinReveal ? {pinReveal} : {}),
     collapsed,
     toggleGroup,
     projectFilter,
@@ -752,6 +848,10 @@ export function App() {
                 onClose={() => setToast(null)}
               />
             ) : null}
+            {pinFailed ? <Sheet title={t("会话操作", "Session operation")} closeLabel={t("关闭", "Close")} onClose={() => setPinFailed(false)}>
+              <ErrorNotice error={appError("HR-SESS-032")} language={language} onRetry={() => void refreshPins()} />
+              <SheetAction label={t("刷新状态", "Refresh state")} onClick={() => void refreshPins()} />
+            </Sheet> : null}
             {flashMessage ? (
               <div class={`flash${flashMessage.error ? " error" : ""}`} role="status" key={flashMessage.id}>
                 {flashMessage.text}

@@ -5,6 +5,7 @@ import com.hermes.client.data.auth.AccountSessionManager
 import com.hermes.client.data.auth.AccountTransportMode
 import com.hermes.client.data.auth.AccountDeviceRouteMode
 import com.hermes.client.data.auth.normalizeGatewayBaseUrl
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -893,6 +894,35 @@ class HermesRestApi(
             if (!resp.isSuccessful) throw HermesApiException(resp.code, "set model failed")
         }
     }
+
+    /** Pin the durable root, never a compression tip. Both calls must use the same login. */
+    suspend fun writePin(id: String, profile: String, device: String, pinned: Boolean,
+        stillNeeded: suspend () -> Boolean = { true }, current: () -> Boolean) =
+        withContext(Dispatchers.IO) {
+            require(id.matches(Regex("[A-Za-z0-9_.:-]{1,128}")) && id !in setOf(".", ".."))
+            require(profile.isNotBlank() && profile == profile.trim() && '/' !in profile)
+            val path = "/api/sessions/$id"
+            val read = builder("$path/mutation-snapshot?profile=${encode(profile)}", device).get().build()
+            val owner = checkNotNull(read.tag(SessionPages.Owner::class.java))
+            check(owner.device == device && current())
+            fun execute(request: Request) = restCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw HermesApiException(response.code, "session pin")
+                json.parseToJsonElement(response.body.string()).jsonObject
+            }
+            val fence = pinFence(id, execute(read))
+            if (!stillNeeded()) return@withContext
+            val body = buildJsonObject {
+                put("profile", profile)
+                put("pinned", pinned)
+                put("request_id", java.util.UUID.randomUUID().toString())
+                put("expected_revision", fence.first)
+                put("expected_generation", fence.second)
+            }
+            val write = builder(path, device).patch(body.toString().toRequestBody("application/json".toMediaType())).build()
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            check(write.tag(SessionPages.Owner::class.java) == owner && current())
+            checkPinReceipt(id, pinned, execute(write))
+        }
 
     /**
      * Rename and/or archive a session via PATCH /api/sessions/{id}. [profile] MUST identify the

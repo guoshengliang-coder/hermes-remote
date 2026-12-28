@@ -20,6 +20,16 @@ import org.junit.Test
  * version in docs/HERMES_CONTRACT.md together.
  */
 class HermesContractTest {
+    @org.junit.Test fun officialPinFieldsPreserveUnknownAndLineage() {
+        val parser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        fun decode(value: String) = parser.decodeFromString(com.hermes.client.data.network.SessionDto.serializer(), value)
+        org.junit.Assert.assertNull(decode("""{"id":"old"}""").pinned)
+        val row = decode("""{"id":"tip","_lineage_root_id":"root","pinned":true}""")
+        org.junit.Assert.assertEquals(true, row.pinned)
+        org.junit.Assert.assertEquals("root", row.lineageRootId)
+        org.junit.Assert.assertEquals(false, decode("""{"id":"other","pinned":false}""").pinned)
+    }
+
 
     @OptIn(ExperimentalSerializationApi::class)
     @Test fun session_wire_field_names_match_upstream() {
@@ -37,7 +47,7 @@ class HermesContractTest {
                 "chat_type",
                 // Hermes ≥ 0.22.5's mutation fence (HG-250): echo it as expected_revision on
                 // PATCH/DELETE, or the write is refused 409 client_upgrade_required.
-                "runtime_revision",
+                "runtime_revision", "pinned", "_lineage_root_id",
             ),
             names,
         )

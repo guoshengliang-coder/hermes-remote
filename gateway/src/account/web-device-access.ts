@@ -80,7 +80,7 @@ export interface BrowserRoute {
 }
 
 /**
- * PATCH /api/sessions/{id}: title, archived, profile and Hermes ≥ 0.22.5's mutation fence only
+ * Pin edits require a separate complete fence. Other PATCH /api/sessions/{id}: title, archived, profile and Hermes ≥ 0.22.5's mutation fence only
  * (rename / archive / unarchive). The fence keys are what upstream 2026-10-16 made mandatory
  * (request_id + expected_revision, optional expected_generation): without them every write is
  * refused 409 client_upgrade_required — HG-250's silent archive no-op.
@@ -91,6 +91,13 @@ function sessionPatch(value: unknown): boolean {
   const keys = Object.keys(body);
   const isFenceKey = (key: string) =>
     key === "request_id" || key === "expected_revision" || key === "expected_generation";
+  if ("pinned" in body) {
+    return keys.length === 5 && keys.every(k => k === "profile" || k === "pinned" || isFenceKey(k))
+      && typeof body.pinned === "boolean" && typeof body.profile === "string" && PROFILE.test(body.profile)
+      && body.profile.trim() === body.profile && !/^\.{1,2}$/.test(body.profile)
+      && typeof body.request_id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(body.request_id)
+      && [body.expected_revision, body.expected_generation].every(v => typeof v === "number" && Number.isSafeInteger(v) && v >= 0);
+  }
   if (keys.length === 0 || !keys.every((key) => key === "title" || key === "archived" || key === "profile" || isFenceKey(key))) return false;
   if ("title" in body && (typeof body.title !== "string" || body.title.trim() === "" || body.title.length > 200)) return false;
   if ("archived" in body && typeof body.archived !== "boolean") return false;
@@ -137,6 +144,7 @@ const BROWSER_ROUTES: ReadonlyArray<BrowserRoute> = [
   { method: "GET", path: /^\/api\/sessions\/search$/ },
   { method: "GET", path: /^\/api\/sessions\/stats$/ },
   { method: "GET", path: new RegExp(`^/api/sessions/${SESSION_ID}$`) },
+  { method: "GET", path: new RegExp(`^/api/sessions/${SESSION_ID}/mutation-snapshot$`), query: ["profile"], noBody: true },
   { method: "GET", path: new RegExp(`^/api/sessions/${SESSION_ID}/messages$`) },
   { method: "GET", path: /^\/api\/profiles$/ },
   { method: "GET", path: /^\/api\/profiles\/sessions$/ },
@@ -157,6 +165,10 @@ export function browserRouteFor(method: string | undefined, url: URL): BrowserRo
   const normalized = method === "HEAD" ? "GET" : method ?? "GET";
   const route = BROWSER_ROUTES.find((candidate) => candidate.method === normalized && candidate.path.test(url.pathname));
   if (!route) return undefined;
+  if (url.pathname.endsWith("/mutation-snapshot")) {
+    const profile = url.searchParams.get("profile");
+    if (!profile || profile !== profile.trim() || /^\.{1,2}$/.test(profile)) return undefined;
+  }
   if ((route.noBody || route.body) && url.searchParams.getAll("profile").length > 1) return undefined;
   if (route.query) {
     for (const [key, value] of url.searchParams) {

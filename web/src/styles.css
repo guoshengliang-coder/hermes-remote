@@ -2805,6 +2805,9 @@ html[data-theme="dark"] .group-header {
   word-break: break-word;
 }
 
+.pin-import .picker-list > p { margin: .5rem 1rem; overflow-wrap: anywhere; }
+.pin-import .sheet-action-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pin-import input[type="checkbox"] { accent-color: var(--primary); width: 1.125rem; height: 1.125rem; flex-shrink: 0; }
 .sheet-actions {
   display: flex;
   flex-direction: column;
