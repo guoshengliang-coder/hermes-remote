@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <queries>
+        <package android:name="com.tencent.mm" />
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
         </intent>

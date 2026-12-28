@@ -1,6 +1,5 @@
 access_log off;
 error_log /dev/null;
-add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" always;
 add_header Referrer-Policy no-referrer always;
 add_header X-Content-Type-Options nosniff always;
 add_header X-Robots-Tag "noindex, nofollow, noarchive" always;

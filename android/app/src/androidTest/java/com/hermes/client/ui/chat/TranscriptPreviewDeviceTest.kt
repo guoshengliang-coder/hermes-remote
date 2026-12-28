@@ -35,16 +35,16 @@ class TranscriptPreviewDeviceTest {
         }
         val result = ArrayBlockingQueue<String>(1)
         val draft = LinkDraft("报告", "private-device",
-            listOf(PublicTurn("assistant", "**前**后", listOf(picture), listOf(5))), "小雪")
+            List(50) { PublicTurn("user", "前文", emptyList()) } + listOf(PublicTurn("assistant", "**前**后", listOf(picture), listOf(5), listOf("<button>23%</button>"))), "小雪")
         activity.scenario.onActivity { screen ->
             screen.setContent {
                 LinkPreview(draft, Modifier.fillMaxSize()) {
                     if (it) {
                         val view = requireNotNull(findReader(screen.window.decorView))
                         fun inspect(tries: Int) {
-                            view.evaluateJavascript("""document.title === '小雪 · 报告' &&
+                            view.evaluateJavascript("""document.title === '报告' &&
                             !!document.querySelector('article>p>strong') &&
-                            !!document.querySelector('article>p+button+p') &&
+                            !!document.querySelector('article>p+button+iframe:not(.waiting)+button+p') &&
                             document.querySelector('article img')?.complete &&
                             document.querySelector('article img')?.naturalWidth > 0 &&
                             !document.body.innerText.includes('private-device')""") { value ->

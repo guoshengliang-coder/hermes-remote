@@ -17,6 +17,7 @@ data class AccountCapabilitiesDto(
     /** Absent when the Gateway has no push provider configured; the phone then never registers. */
     val push: AccountPushCapabilityDto? = null,
     val transcriptLinks: String? = null,
+    val transcriptCharts: Boolean = false,
 )
 
 @Serializable

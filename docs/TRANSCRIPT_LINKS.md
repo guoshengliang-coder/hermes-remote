@@ -1,7 +1,7 @@
 # HG-292 · Public conversation snapshots
 
 The Android owner uses Share transcript → Web link, checks the public preview and chooses
-Create link and share. The system chooser receives only the HTTPS URL. Cancelling that chooser
+Create link and share. The system chooser receives the HTTPS URL and title hints. Cancelling that chooser
 does not undo publication. Settings → My shares lists this account's links for inspection,
 copy, resend or revocation. An independently published copy remains available after the chat
 is deleted or the Mac disconnects. It does not automatically receive subsequent messages.
@@ -27,11 +27,35 @@ Web bundle with `npm run build --prefix web` and refresh the checked-in reader u
 `node web/scripts/sync-share-reader.mjs`. Remove obsolete hashed assets as reported.
 Use `node web/scripts/sync-share-reader.mjs --check` to verify byte identity.
 
-Assistant HTML preview directives are resolved on the original Mac. Render in an isolated
-frame and export only bounded JPEG pixels. The document and its scripts remain private.
-Point selection, animations and custom HTML interactions are not replayed. If a chart cannot
-be captured, retry or explicitly exclude images. Check the preview before sharing, including
-late-loading charts and any sensitive labels. Chart images inherit the photo limits.
+Assistant HTML preview directives are resolved on the original Mac. By default only JPEG
+snapshots leave the phone. Offline previews inline these snapshots in the local page data.
+The preview waits for chart images on the first page and checks every opted-in interactive
+frame before publication. It advances automatically through 500 messages. For charts beyond
+that point scroll to load later pages. Failed embeds require retry or switching off interaction.
+When the Gateway advertises transcriptCharts, an explicit checkbox allows publishing the
+underlying HTML including hidden data and scripts. Treat the entire source as public.
+Only eligible assistant charts are included, up to 32 documents, 1 MiB each, 4 MiB total on
+Android. If a source is filtered or the request would overflow, keep the static version.
+Excluding pictures removes both. Existing links with only JPEGs need a new share for interaction.
+
+The reader requests cN as inert text and sends it to a fixed, opaque sandbox using a one-time
+message channel. Keep the frame CSP separate from the reader CSP. No native bridge, origin
+access or remote libraries. Use self-contained HTML. A timeout retains the static image.
+Readers can switch back to the snapshot at any time. The assistant field chartHtml aligns
+with chartOffsets and uses null for static slots. Page JSON exposes only embedded image indices.
+
+## Link cards and WeChat
+
+The /s/ entry is rewritten internally to the Gateway card endpoint. It validates the same link,
+returns the trusted reader template with an escaped conversation title and Open Graph tags,
+and chooses i0 or /app/icon-512.png. Messaging services can cache titles and images after
+revocation. Pasted links and Android system shares depend on the receiving client.
+For native Android sharing register the exact application ID and signing identity with WeChat.
+Set hermes.wechat.appId in android/local.properties or HERMES_WECHAT_APP_ID in the build
+environment (production GitHub variable of that name). Never supply an AppSecret.
+Without an AppID the dedicated button stays hidden. When configured the explicit button sends
+a webpage request with a small JPEG to the WeChat session picker. If dispatch fails immediately
+the system chooser opens. Dispatch does not confirm delivery.
 
 ## Version 1 API
 
@@ -47,7 +71,7 @@ account. A public page is not an authenticated transcript or a proof of authorsh
 | POST /v2/transcript-links with UUID Idempotency-Key, known Content-Length, JSON deviceId, title, optional agent and ordered messages of role, text, images (base64 JPEG strings) | id, title, created (epoch ms), count and url. Same operation and bytes return the same record. Conflicting reuse or revoked operation fails. |
 | GET /v2/transcript-links | items sorted newest first, limited by the 100 active shares per account. Check this list after an ambiguous network result before creating another link. |
 | DELETE /v2/transcript-links/{id} | 204 for revocation by creating account. Unknown and unauthorized shares unavailable. |
-| GET /s/{id}.{nonce} on go.mrlgs.net | Static reader. First JSON fetch determines availability. No account controls or app service worker. |
+| GET /s/{id}.{nonce} on go.mrlgs.net | Server-rendered metadata and reader shell. Revoked links return 404. No account controls or app service worker. |
 | GET /v2/public-links/{id}.{nonce}/p{n} or /i{n} | Zero-based page with title/count/pages/messages, 50 rows per page and numeric image references, or JPEG. All requests recheck account and revocation. |
 
 The optional agent display name is limited to 100 characters and falls back to Agent for
@@ -65,9 +89,9 @@ Errors use the HR-SNAPSHOT family in ERROR_HANDLING.md.
 
 ## Operator checklist (requires separate release authorization)
 
-1. Ship the Web bundle including share.html and its hashed dependencies. Verify those paths match
+1. Ship the same Web bundle to the Gateway and edge including share.html, chart-frame.html, icon-512.png and hashed dependencies. Verify those paths match
    the allowlist in deploy/transcript-links.nginx.conf.template on every Web change. Install
-   Gateway with the feature off. Do not enable until rollback, storage, backup and abuse-removal
+   the new Gateway before switching the public routes. Update both Nginx snippets together. For a new installation start with the feature off. Do not enable until rollback, storage, backup and abuse-removal
    procedures are tested. No schema migration. Use one account database with pool size >= 2
    and working PostgreSQL advisory transaction locks across all writers.
 2. Use a dedicated, empty, persistent, encrypted volume with a private 0700 directory owned by

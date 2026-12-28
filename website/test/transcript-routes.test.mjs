@@ -17,7 +17,7 @@ test("reader shares the existing website TLS server without replacing its fallba
   for (const path of ["/", "/download/", "/app/", "/app/assets/index-X.js", "/v2/transcript-links", "/s/bad"]) {
     assert.ok(!routes.some(route => route.test(path)), path);
   }
-  for (const path of ["/s/"+token, "/app/assets/share-A_B.js", "/app/assets/render-A_B.js",
+  for (const path of ["/s/"+token, "/app/icon-512.png", "/app/chart-frame.html", "/v2/public-links/"+token+"/c0", "/app/assets/share-A_B.js", "/app/assets/render-A_B.js",
     "/app/assets/share-A_B.css", "/v2/public-links/"+token+"/p0", "/v2/public-links/"+token+"/i1"]) {
     assert.equal(routes.filter(route => route.test(path)).length, 1, path);
   }

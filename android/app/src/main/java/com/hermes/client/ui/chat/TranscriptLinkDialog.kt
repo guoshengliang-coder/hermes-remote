@@ -23,9 +23,13 @@ import com.hermes.client.data.error.AppErrorCode
 import com.hermes.client.data.network.TranscriptLinkDto
 import com.hermes.client.ui.localization.*
 
-internal fun transcriptSendIntent(url: String) = Intent(Intent.ACTION_SEND).apply {
+internal fun transcriptSendIntent(url: String, title: String = "") = Intent(Intent.ACTION_SEND).apply {
     type = "text/plain"
     putExtra(Intent.EXTRA_TEXT, url)
+    if (title.isNotBlank()) {
+        putExtra(Intent.EXTRA_TITLE, title)
+        putExtra(Intent.EXTRA_SUBJECT, title)
+    }
 }
 
 @Composable
@@ -46,8 +50,8 @@ internal fun TranscriptLinkDialog(
             false
         }
     }
-    fun send(url: String) = action {
-        context.startActivity(Intent.createChooser(transcriptSendIntent(url), localized(language, "分享链接", "Share link")))
+    fun send(url: String, title: String) = action {
+        context.startActivity(Intent.createChooser(transcriptSendIntent(url, title), localized(language, "分享链接", "Share link")))
     }
     if (account == null || !links.matchesLogin()) {
         if (state.error?.code == AppErrorCode.LINK_OWNER) {
@@ -63,8 +67,11 @@ internal fun TranscriptLinkDialog(
         val link = state.send ?: return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (links.matchesLogin() && links.state.value.send == link) {
+                val pending = links.state.value
+                val record = pending.records!!.single()
                 links.consumed()
-                if (send(link)) links.close()
+                val sent = pending.wechatThumb?.let { sendWechat(context, record, it) } == true
+                if (sent || send(link, record.title)) links.close()
             }
         }
     }
@@ -94,21 +101,41 @@ internal fun TranscriptLinkDialog(
                         TextButton(onClick = { prepare(false) }) { Text(l10n("不含图片重新预览", "Preview without pictures")) }
                     }
                 }
-                state.draft?.let { draft ->
+                state.draft?.let { original ->
+                    var interactive by remember(original.operation) { mutableStateOf(false) }
+                    val draft = remember(original.operation, interactive) { original.forSharing(interactive) }
+                    Text(if (original.messages.any { it.images.isNotEmpty() })
+                        l10n("链接封面使用首张分享图片", "Cover uses the first shared image")
+                    else l10n("链接封面使用应用图标", "Cover uses the app icon"),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (original.hasHtml) {
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Checkbox(checked = interactive, onCheckedChange = { links.changeMode(); interactive = it }, enabled = !state.busy)
+                            Text(l10n("启用交互图表，将公开 HTML 源码和内嵌数据", "Interactive charts publish HTML source and embedded data"),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     var ready by remember(draft.operation) { mutableStateOf(false) }
                     var attempt by remember(draft.operation) { mutableIntStateOf(0) }
                     var timedOut by remember(draft.operation, attempt) { mutableStateOf(false) }
-                    LaunchedEffect(draft.operation, attempt, ready) {
-                        if (!ready) {
+                    var moreRequired by remember(draft.operation, attempt) { mutableStateOf(false) }
+                    var loaded by remember(draft.operation, attempt) { mutableIntStateOf(0) }
+                    LaunchedEffect(draft.operation, attempt, ready, moreRequired, loaded) {
+                        if (!ready && !moreRequired) {
                             kotlinx.coroutines.delay(15_000)
                             timedOut = true
                         }
                     }
                     if (timedOut && !ready) {
                         Text(linkError(AppErrorCode.LINK_FAILED).localizedMessage(language))
+                        if (interactive) Text(l10n("可关闭交互图表，仅分享静态图。", "Turn off interactive charts to share snapshots only."))
                         TextButton(onClick = { attempt++ }) { Text(l10n("重试", "Retry")) }
                     } else key(attempt) {
-                        LinkPreview(draft, Modifier.weight(1f)) {
+                        if (moreRequired && !ready) Text(l10n("请继续向下阅读，预览剩余的交互图表。", "Scroll down to preview the remaining interactive charts."))
+                        LinkPreview(draft, Modifier.weight(1f), onProgress = {
+                            moreRequired = it == 2
+                            if (it > 2) loaded = it - 2
+                        }) {
                             ready = it
                             if (!it) timedOut = true
                         }
@@ -116,7 +143,14 @@ internal fun TranscriptLinkDialog(
                     if (prepare != null && draft.messages.any { it.images.isNotEmpty() }) {
                         TextButton(onClick = { prepare(false) }, enabled = !state.busy) { Text(l10n("排除所有图片", "Exclude all pictures")) }
                     }
-                    Button(onClick = { links.publish(draft) }, enabled = ready && !state.busy && state.error?.retryable != false,
+                    val canShare = ready && !state.busy && state.error?.retryable != false
+                    if (wechatConfigured) {
+                        OutlinedButton(onClick = { links.publish(original, interactive, wechat = true) },
+                            enabled = canShare, modifier = Modifier.fillMaxWidth()) {
+                            Text(l10n("生成链接并分享到微信", "Create link and share to WeChat"))
+                        }
+                    }
+                    Button(onClick = { links.publish(original, interactive) }, enabled = canShare,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                         Text(l10n("生成链接并分享", "Create link and share"))
                     }
@@ -129,7 +163,7 @@ internal fun TranscriptLinkDialog(
                             Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(record.created)),
                                 style = MaterialTheme.typography.bodySmall)
                             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                TextButton(onClick = { send(record.url) }) { Text(l10n("分享", "Share")) }
+                                TextButton(onClick = { send(record.url, record.title) }) { Text(l10n("分享", "Share")) }
                                 TextButton(onClick = { action {
                                     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(record.title, record.url))
                                     Toast.makeText(context, localized(language, "已复制", "Copied"), Toast.LENGTH_SHORT).show()

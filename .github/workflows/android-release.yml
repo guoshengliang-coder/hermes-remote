@@ -128,6 +128,7 @@ jobs:
       - name: Build signed APK and erase signing key
         shell: bash
         env:
+          HERMES_WECHAT_APP_ID: ${{ vars.HERMES_WECHAT_APP_ID }}
           HERMES_DEBUG_KEYSTORE_BASE64: ${{ secrets.HERMES_DEBUG_KEYSTORE_BASE64 }}
           # The in-app feedback entry only exists when the build carries these. They reach a local
           # build through the gitignored android/missiongo.properties, which a runner never has, so

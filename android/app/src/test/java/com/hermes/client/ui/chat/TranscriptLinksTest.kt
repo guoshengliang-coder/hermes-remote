@@ -98,6 +98,23 @@ class TranscriptLinksTest {
         assertTrue(excluded.messages.all { it.images.isEmpty() && it.chartOffsets.isEmpty() })
     }
 
+    @Test fun chartSourceRequiresConsentAndNeverAppearsInPageJson() {
+        val chart = PublicTurn("assistant", "图", listOf("jpeg"), listOf(1), listOf("<svg/>"))
+        val draft = LinkDraft("报告", "private", List(51) { chart })
+        val safe = draft.forSharing(false)
+        assertFalse(safe.payload().toString().contains("chartHtml"))
+        assertFalse(draft.withoutImages("省略").payload().toString().contains("svg"))
+        assertNotEquals(draft.operation, safe.operation)
+        assertEquals(safe.operation, draft.forSharing(false).operation)
+        assertTrue(draft.forSharing(true).payload().toString().contains("<svg/>"))
+        val page = LocalTranscript(draft).page(1).toString()
+        assertTrue(page.contains("\"embedded\":[50]"))
+        assertFalse(page.contains("svg"))
+        assertEquals("报告", transcriptSendIntent("https://example.org", "报告").getStringExtra(Intent.EXTRA_TITLE))
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        assertTrue(wechatThumbnail(context, safe.withoutImages("省略")).size in 1..32768)
+    }
+
     @Test fun preview() = previewTheme(false)
     @Test fun darkPreview() = previewTheme(true)
 

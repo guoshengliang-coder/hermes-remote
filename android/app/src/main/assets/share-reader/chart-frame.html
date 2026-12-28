@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>
+/* Only the sandboxed frame runs the supplied document. No link, credentials or reader DOM. */
+addEventListener("message", event => {
+  if (self.origin !== "null" || parent === window || event.source !== parent || event.origin !== location.origin ||
+      typeof event.data !== "string" || !event.ports[0]) return;
+  const port = event.ports[0];
+  document.open();
+  let scriptFailed = false;
+  addEventListener("error", () => { scriptFailed = true; });
+  addEventListener("unhandledrejection", () => { scriptFailed = true; });
+  if (!/^\s*<!doctype/i.test(event.data)) document.write("<!doctype html>");
+  document.write(event.data);
+  document.close();
+  let checks = 0;
+  function visible(element) {
+    const box = element.getBoundingClientRect();
+    if (box.width <= 0 || box.height <= 0) return false;
+    for (let node = element; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.visibility !== "visible" || style.opacity === "0") return false;
+    }
+    return true;
+  }
+  function measure() {
+    const body = document.body;
+    if (scriptFailed) return port.postMessage(null);
+    const images = Array.from(document.images).filter(visible);
+    const decoded = images.every(img => img.complete && img.naturalWidth > 0);
+    const plots = Array.from(document.querySelectorAll("canvas,svg")).some(element =>
+      visible(element) && (element instanceof HTMLCanvasElement ?
+        element.width > 0 && element.height > 0 : element.childElementCount > 0));
+    if (body && decoded && (images.length || plots || (visible(body) && body.innerText.trim()))) {
+      port.postMessage(Math.ceil(Math.max(body.scrollHeight, body.getBoundingClientRect().bottom) + 12));
+    } else if (++checks < 24) setTimeout(measure, 250);
+  }
+  setTimeout(measure, 400);
+}, {once:true});
+</script>
