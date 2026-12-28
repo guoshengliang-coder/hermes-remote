@@ -3,6 +3,9 @@ Code blocks and table edges align with prose. Wide tables can expand to fit thei
 Chat tables use 17sp text and adapt short two-column status tables to wide screens.
 See `../docs/ANDROID_SMOKE.md` for reading and table checks.
 
+HG-295 keeps 12dp around fullscreen HTML previews below the toolbar in both orientations.
+The page retains its own spacing. See `../docs/ANDROID_SMOKE.md` for device checks.
+
 HG-293 forwards single-finger horizontal drags to inline HTML previews for continuous chart
 selection. Vertical drags still scroll chat. See `../docs/ANDROID_SMOKE.md` for device checks.
 
