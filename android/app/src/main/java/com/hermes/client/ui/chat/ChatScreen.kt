@@ -2479,25 +2479,24 @@ fun ChatScreen(
     if (shareFormatSheet || linkStarted) {
         val linkVm: TranscriptLinksViewModel = hiltViewModel(key = "share-$sessionId-$ownerProfile-$sessionDeviceId")
         val linkKey = vm.chartNamespace()
+        val agentName = com.hermes.client.ui.components.LocalProfileIdentities.current[ownerProfile]?.displayName
+            ?: com.hermes.client.ui.components.LocalRoleLabels.current[ownerProfile] ?: "Agent"
         val fileLabel = localized(language, "[附件未公开]", "[Attachment not shared]")
         val imageLabel = localized(language, "[图片未公开]", "[Image not shared]")
         val linkTitle = sessionTitle?.takeIf { it.isNotBlank() } ?: localized(language, "对话记录", "Conversation")
         fun prepareLink(include: Boolean) {
             linkStarted = true
-            linkVm.prepare(linkKey, linkTitle, include, fileLabel, imageLabel) {
-                vm.chartNamespace() == linkKey && !vm.state.value.isGenerating && !vm.state.value.remoteRunning
+            linkVm.prepare(linkKey, linkTitle, agentName, workspace?.cwd, state.isGenerating || state.remoteRunning, include, fileLabel, imageLabel) {
+                vm.chartNamespace() == linkKey
             }
         }
         TranscriptLinkDialog(linkVm, ::prepareLink)
         if (shareFormatSheet) {
-            val supported by androidx.compose.runtime.produceState(false, linkKey) {
-                value = linkKey[2].isNotBlank() && linkVm.available(linkKey[2])
-            }
             ShareTranscriptSheet(
-                onLink = if (!supported || state.isGenerating || state.remoteRunning) null else ({
+                onLink = {
                     shareFormatSheet = false
                     prepareLink(true)
-                }),
+                },
                 onText = { shareFormatSheet = false; shareFormat = ShareFormat.TEXT },
                 onMarkdown = { shareFormatSheet = false; shareFormat = ShareFormat.MARKDOWN },
                 onImage = {

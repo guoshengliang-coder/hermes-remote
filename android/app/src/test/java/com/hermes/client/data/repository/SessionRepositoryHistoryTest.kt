@@ -38,6 +38,20 @@ class SessionRepositoryHistoryTest {
         assertTrue(runCatching { repository.linkHistory("s", "profile", "mac") }.isFailure)
     }
 
+    @Test fun runningLinkStopsAtInitialTailButRejectsEdits() = runTest {
+        val rest = mockk<HermesRestApi>()
+        val rows = (1..105).map { MessageDto(id = it, role = "user", content = "Question $it") }
+        coEvery { rest.messagesRaw("s", "profile", "mac", 100, any(), MessageOrder.OLDEST, true) } answers { arg<Int>(4).toString() }
+        coEvery { rest.messagesRaw("s", "profile", "mac", 100, 0, MessageOrder.LATEST, true) } returns "tail"
+        every { rest.parseMessages("tail") } returns rows.take(102).takeLast(100)
+        every { rest.parseMessages("0") } returns rows.take(100)
+        every { rest.parseMessages("100") } returns rows.drop(100)
+        val repository = SessionRepository(rest, this)
+        assertEquals(102, repository.linkHistory("s", "profile", "mac", freezeTail = true).size)
+        every { rest.parseMessages("100") } returns rows.drop(100).map { it.copy(content = "changed") }
+        assertTrue(runCatching { repository.linkHistory("s", "profile", "mac", freezeTail = true) }.isFailure)
+    }
+
     private fun calls(json: String): JsonElement = Json.parseToJsonElement(json)
 
     @Test fun historyJoinsToolResultRowsOntoTheAssistantTurn() = runTest {

@@ -26,3 +26,6 @@ dialog::backdrop { background:#000c }
 dialog img { max-width:98vw; max-height:85vh }
 dialog button { float:right }
 [hidden] { display:none }
+#agent { overflow-wrap:anywhere; margin-right:1rem }
+header span { flex:none }
+button.picture { max-width:100% }

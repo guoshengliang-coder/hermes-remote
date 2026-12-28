@@ -37,7 +37,7 @@ internal fun ShareTranscriptSheet(
     onMarkdown: () -> Unit,
     onImage: () -> Unit,
     onDismiss: () -> Unit,
-    onLink: (() -> Unit)? = null,
+    onLink: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = hermesSheetState()) {
         Text(
@@ -63,10 +63,10 @@ internal fun ShareTranscriptSheet(
             subtitle = l10n("一张图发出去，适合直接给人看", "One picture to send — best for reading right away"),
             onClick = onImage,
         )
-        if (onLink != null) ShareFormatRow(
+        ShareFormatRow(
             icon = Icons.Rounded.Link,
             title = l10n("网页链接", "Web link"),
-            subtitle = l10n("长对话也能分享，持链接即可阅读", "Share full conversations with anyone with the link"),
+            subtitle = l10n("预览已完成的消息，确认后生成公开链接", "Preview completed messages before creating a public link"),
             onClick = onLink,
         )
         androidx.compose.foundation.layout.Spacer(Modifier.size(20.dp))

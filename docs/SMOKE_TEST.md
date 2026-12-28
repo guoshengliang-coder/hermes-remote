@@ -2469,7 +2469,11 @@ Follow [the snapshot runbook](TRANSCRIPT_LINKS.md) using disposable accounts and
 Verify the shared go.mrlgs.net host serves /, /download/ and invitation flows unchanged.
 Check /s/{id}.{nonce} loads its assets and public reads without sending website cookies upstream.
 Malformed links must return 404 without reaching the website. Verify no account API is exposed.
-Check an old Gateway and guest Mac have no new publication entry. On an owner's Android app test
+Check the link entry stays visible but denies publication on an old Gateway and a guest Mac.
+Run TranscriptPreviewDeviceTest on a device with WebView. Compare local and received views
+for a named Agent, inline HTML chart between paragraphs, dark theme and a long table. Confirm
+no POST until approval, no follow-up detail sheet, and no chart data after excluding pictures.
+While another turn is running, verify the preview freezes before later persisted messages. On an owner's Android app test
 a 500+ row conversation including compaction, image, table, code, credentials, reasoning and tool
 results. Confirm safe preview, image exclusion and retry after a missing page. Verify one system
 chooser on publish, rotate, background, cancel and resend from Settings without duplicate links.

@@ -8,7 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.hermes.client.ui.InChinese
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.hermes.client.data.error.AppErrorCode
@@ -69,6 +69,35 @@ class TranscriptLinksTest {
         assertFalse(intent.hasExtra(Intent.EXTRA_STREAM))
     }
 
+    @Test fun hiddenBlocksCannotTriggerChartOrImageExport() {
+        val hidden = "internal\n\n::preview{file=\"hidden.html\"}\n\n![photo](https://example.org/secret.png)\n\nconfidential"
+        for (block in listOf("<think>$hidden</think>", "<think>$hidden",
+            "-----BEGIN PRIVATE KEY-----\n$hidden\n-----END PRIVATE KEY-----")) {
+            val row = ChatMessage("test", Role.ASSISTANT, "visible\n\n$block")
+            assertNull(segmentPreviewDirectives(publicSource(row).text))
+            val safe = requireNotNull(publicTurn(row))
+            assertTrue(safe.images.isEmpty())
+            assertFalse(safe.text.contains("confidential"))
+            assertTrue(safe.text.contains("visible"))
+        }
+    }
+
+    @Test fun previewUsesPublishedFieldsAndStableImageIndicesAcrossPages() {
+        val chart = PublicTurn("assistant", "前后", listOf("chart"), listOf(1))
+        val draft = LinkDraft("分析", "private-device", List(51) { chart }, "小雪")
+        val snapshot = LocalTranscript(draft)
+        val second = snapshot.page(1).toString()
+        assertTrue(second.contains("\"agent\":\"小雪\""))
+        assertTrue(second.contains("\"images\":[50]"))
+        assertTrue(second.contains("\"chartOffsets\":[1]"))
+        assertFalse(second.contains("private-device"))
+        assertFalse(second.contains("\"chart\""))
+        assertTrue(runCatching { snapshot.page(2) }.isFailure)
+        val excluded = draft.withoutImages("[图片]")
+        assertEquals("小雪", excluded.agent)
+        assertTrue(excluded.messages.all { it.images.isEmpty() && it.chartOffsets.isEmpty() })
+    }
+
     @Test fun preview() = previewTheme(false)
     @Test fun darkPreview() = previewTheme(true)
 
@@ -80,7 +109,7 @@ class TranscriptLinksTest {
                 Surface(Modifier.fillMaxSize()) { LinkPreview(draft, Modifier.padding(20.dp)) }
             } }
         }
-        compose.onNodeWithText("目前进度如何？").assertExists()
+        compose.onNodeWithContentDescription("项目进度").assertExists()
         if (System.getenv("HG292_PREVIEW") == "1") {
             compose.onRoot().captureRoboImage("build/outputs/link-preview-$dark.png")
         }
