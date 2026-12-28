@@ -82,7 +82,6 @@ import com.hermes.client.data.error.artifactDownloadError
 import com.hermes.client.data.repository.InlinePreviewTooLargeException
 import com.hermes.client.domain.ChatFile
 import com.hermes.client.domain.PREVIEW_DEFAULT_HEIGHT
-import com.hermes.client.domain.PREVIEW_MAX_HEIGHT
 import com.hermes.client.domain.PreviewDirective
 import com.hermes.client.domain.PreviewSegment
 import com.hermes.client.domain.PreviewTarget
@@ -121,6 +120,20 @@ internal const val INLINE_PREVIEW_MAX_BYTES = 16L * 1024L * 1024L
 
 private const val PREVIEW_HOST = "preview.hermes.invalid"
 private const val INLINE_MIN_HEIGHT = 48
+
+// The directive's 1200dp ceiling applies only to its initial placeholder.
+private const val INLINE_MAX_HEIGHT = 2400
+
+internal data class InlinePreviewSize(val height: Int, val clipped: Boolean)
+
+internal fun inlinePreviewSize(contentHeight: Int, previous: InlinePreviewSize? = null): InlinePreviewSize {
+    val height = contentHeight.coerceIn(INLINE_MIN_HEIGHT, INLINE_MAX_HEIGHT)
+    val clipped = contentHeight > INLINE_MAX_HEIGHT
+    // Keep the existing jitter filter, but never suppress a change in the overflow action.
+    if (previous != null && previous.clipped == clipped && abs(previous.height - height) <= 4) return previous
+    return InlinePreviewSize(height, clipped)
+}
+
 // A page that never finishes loading in this long is reported instead of spinning forever.
 private const val PREVIEW_LOAD_TIMEOUT_MS = 10_000L
 // Content drawn by scripts after `load` (animation frames, timers) settles within a few seconds;
@@ -728,32 +741,42 @@ private fun InlinePreviewCard(
                     renderFailure != null -> PreviewNotice(renderFailure) { host.retryRender(target.path) }
                     document is PreviewDocument.Failed -> PreviewNotice(document.error) { host.retry(target.path) }
                     ready != null -> {
-                        var measured by remember(ready.html) { mutableStateOf(host.height(heightKey)) }
-                        Box(Modifier.fillMaxWidth().height((measured ?: placeholder).dp)) {
+                        // Reuse cached geometry only. A new page must confirm overflow for itself.
+                        var measured by remember(heightKey, ready.html) { mutableStateOf<InlinePreviewSize?>(null) }
+                        val frameHeight = measured?.height ?: host.height(heightKey)
+                        Box(Modifier.fillMaxWidth().height((frameHeight ?: placeholder).dp)) {
                             PreviewFrame(
                                 html = ready.html,
                                 interactive = false,
                                 onHeight = { height ->
-                                    val next = height.coerceIn(INLINE_MIN_HEIGHT, PREVIEW_MAX_HEIGHT)
-                                    val current = measured
-                                    if (current == null || abs(next - current) > 4) {
+                                    val next = inlinePreviewSize(height, measured)
+                                    if (next != measured) {
                                         measured = next
-                                        host.rememberHeight(heightKey, next)
+                                        host.rememberHeight(heightKey, next.height)
                                     }
                                 },
                                 onFailure = { host.renderFailed(target.path, it) },
                                 onLink = {},
                                 // Unmeasured, the page lays out in a 1dp-tall frame so its height
                                 // is its content's, not the placeholder's; the placeholder covers it.
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height((measured ?: 1).dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height((frameHeight ?: 1).dp),
                             )
-                            if (measured == null) PreviewPlaceholder(Modifier.fillMaxWidth().height(placeholder.dp))
+                            if (frameHeight == null) PreviewPlaceholder(Modifier.fillMaxWidth().height(placeholder.dp))
                         }
+                        PreviewOverflowAction(measured) { host.openFullscreen(target.path) }
                     }
                     else -> PreviewPlaceholder(Modifier.fillMaxWidth().height(placeholder.dp))
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun PreviewOverflowAction(size: InlinePreviewSize?, onExpand: () -> Unit) {
+    if (size?.clipped != true) return
+    TextButton(onClick = onExpand, modifier = Modifier.fillMaxWidth()) {
+        Text(localized(LocalAppLanguage.current, "全屏查看完整内容", "View full content in full screen"))
     }
 }
 

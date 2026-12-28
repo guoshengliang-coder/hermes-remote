@@ -23,6 +23,24 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class InlinePreviewTest {
+    @Test fun measuredChartCanGrowPastDirectiveLimitAndOnlyShowsOverflowAboveCardLimit() {
+        assertEquals(InlinePreviewSize(48, false), inlinePreviewSize(1))
+        for (height in listOf(1200, 1201, 1498, 2400)) {
+            assertEquals(InlinePreviewSize(height, false), inlinePreviewSize(height))
+        }
+        for (height in listOf(2401, Int.MAX_VALUE)) {
+            assertEquals(InlinePreviewSize(2400, true), inlinePreviewSize(height))
+        }
+    }
+
+    @Test fun crossingTheLimitOverridesJitterFilteringInBothDirections() {
+        val fits = inlinePreviewSize(2399)
+        assertEquals(fits, inlinePreviewSize(2397, fits))
+        val clipped = inlinePreviewSize(2401, fits)
+        assertEquals(InlinePreviewSize(2400, true), clipped)
+        assertEquals(InlinePreviewSize(2400, false), inlinePreviewSize(2400, clipped))
+    }
+
     private val directive = "::preview{file=\"/Users/bs/.hermes/cache/scratch/retention-chart.html\"}"
     private val answer = "**结论：留存并不是瓶颈。**\n\n$directive\n\n加权留存（按注册批次）："
 

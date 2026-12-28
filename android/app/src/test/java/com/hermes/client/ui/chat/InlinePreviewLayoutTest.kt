@@ -4,6 +4,7 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -16,7 +17,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import com.hermes.client.ui.localization.AppLanguage
+import com.hermes.client.ui.localization.LocalAppLanguage
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.descendants
@@ -80,6 +85,36 @@ class InlinePreviewLayoutTest {
             root.drawToBitmap()
         }
         decor.captureRoboImage("screenshots/inline-preview-fullscreen-${bounds.width.toInt()}.png")
+    }
+
+    @Test fun overflowLight() = checkOverflow(false, AppLanguage.EN, "View full content in full screen")
+    @Test fun overflowDark() = checkOverflow(true, AppLanguage.ZH, "全屏查看完整内容")
+
+    private fun checkOverflow(dark: Boolean, language: AppLanguage, label: String) {
+        val size = mutableStateOf<InlinePreviewSize?>(null)
+        var clicks = 0
+        compose.setContent {
+            HermesTheme(darkTheme = dark) {
+                CompositionLocalProvider(
+                    LocalAppLanguage provides language,
+                    LocalDensity provides Density(LocalDensity.current.density, 1.3f),
+                ) {
+                    Surface(Modifier.width(280.dp)) {
+                        PreviewOverflowAction(size.value) { clicks++ }
+                    }
+                }
+            }
+        }
+        val button = compose.onNodeWithText(label)
+        button.assertDoesNotExist()
+        compose.runOnIdle { size.value = inlinePreviewSize(2401) }
+        compose.onRoot().captureRoboImage("screenshots/inline-preview-overflow-${language.name}.png")
+        button.performClick()
+        compose.runOnIdle {
+            assertEquals(1, clicks)
+            size.value = inlinePreviewSize(2400, size.value)
+        }
+        button.assertDoesNotExist()
     }
 
     private fun checkInsets(width: Int, dark: Boolean, scale: Float) {
