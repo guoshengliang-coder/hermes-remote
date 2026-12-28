@@ -118,7 +118,7 @@ import kotlin.math.roundToInt
 /** Upstream's remote preview ceiling (`REMOTE_HTML_PREVIEW_MAX_BYTES`), HR-PREVIEW-002 above it. */
 internal const val INLINE_PREVIEW_MAX_BYTES = 16L * 1024L * 1024L
 
-private const val PREVIEW_HOST = "preview.hermes.invalid"
+internal const val PREVIEW_HOST = "preview.hermes.invalid"
 private const val INLINE_MIN_HEIGHT = 48
 
 // The directive's 1200dp ceiling applies only to its initial placeholder.
@@ -494,7 +494,7 @@ internal open class InlinePreviewWebView(context: Context, private val onPageTap
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-private fun WebView.isolateForPreview(interactive: Boolean, textZoomPercent: Int) {
+internal fun WebView.isolateForPreview(interactive: Boolean, textZoomPercent: Int) {
     setBackgroundColor(android.graphics.Color.TRANSPARENT)
     with(settings) {
         javaScriptEnabled = true
@@ -527,7 +527,7 @@ private fun WebView.isolateForPreview(interactive: Boolean, textZoomPercent: Int
     }
 }
 
-private class PreviewWebViewClient(
+internal class PreviewWebViewClient(
     private val token: String,
     private val document: ByteArray,
     private val interactive: Boolean,

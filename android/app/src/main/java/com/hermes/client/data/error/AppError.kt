@@ -77,6 +77,7 @@ enum class AppErrorCode(val value: String) {
     LINK_LIMIT("HR-SNAPSHOT-004"),
     LINK_DENIED("HR-SNAPSHOT-005"),
     LINK_CONTENT("HR-SNAPSHOT-006"),
+    LINK_OWNER("HR-SNAPSHOT-008"),
     LINK_OPEN("HR-SNAPSHOT-007"),
     TRANSCRIPT_FILE_FAILED("HR-FILE-002"),
     // Downloading a Hermes-delivered artifact. Split by cause: a 403/413/missing file is not worth

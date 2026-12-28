@@ -37,3 +37,20 @@ describe("public transcript", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 });
+
+it("renders an agent as text and places charts between paragraphs", async () => {
+  setup();
+  document.body.insertAdjacentHTML("afterbegin", '<header id="agent"></header>');
+  const agent = "小雪 <img>";
+  const request = vi.fn().mockResolvedValue(Response.json({title:"报告",agent,count:1,pages:1,
+    messages:[{role:"assistant",text:"**前**后",images:[0],chartOffsets:[5]}]}));
+  const reader = sharePage(document,path,request);
+  await reader.load();
+  expect(document.title).toBe(agent+" · 报告");
+  expect(document.querySelector("#agent")?.textContent).toBe(agent);
+  expect(document.querySelector("article>strong")?.textContent).toBe(agent);
+  expect(document.querySelector("article>p+button+p")?.textContent).toBe("后");
+  expect(document.querySelector("header img")).toBeNull();
+  reader.clear();
+  expect(document.title).not.toContain(agent);
+});

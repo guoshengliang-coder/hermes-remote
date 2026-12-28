@@ -14,6 +14,25 @@ The phone uses authorized Mac images and cached inline images only, with no arbi
 fetch. Omitted media and private attachments are indicated in place. Unsupported photos require
 retrying or explicitly excluding images. Images are bounded JPEG copies, not originals.
 
+## Local preview and chart snapshots
+
+The Web link row stays visible. Opening it checks the service and Mac ownership before
+reading history. For a running chat the first persisted tail anchors the export. Appends are
+ignored and edits within the snapshot abort preparation. Confirmation publishes the frozen draft
+and opens the chooser. Manage existing links separately from Settings.
+
+The Android reader uses only packaged HTML, CSS and JavaScript and synthetic same-origin
+requests resolved in memory. No account credentials or native bridge are exposed. Build the
+Web bundle with `npm run build --prefix web` and refresh the checked-in reader using
+`node web/scripts/sync-share-reader.mjs`. Remove obsolete hashed assets as reported.
+Use `node web/scripts/sync-share-reader.mjs --check` to verify byte identity.
+
+Assistant HTML preview directives are resolved on the original Mac. Render in an isolated
+frame and export only bounded JPEG pixels. The document and its scripts remain private.
+Point selection, animations and custom HTML interactions are not replayed. If a chart cannot
+be captured, retry or explicitly exclude images. Check the preview before sharing, including
+late-loading charts and any sensitive labels. Chart images inherit the photo limits.
+
 ## Version 1 API
 
 The optional top-level HTTPS origin string transcriptLinks in GET /v2/capabilities gates Android.
@@ -25,11 +44,16 @@ account. A public page is not an authenticated transcript or a proof of authorsh
 
 | Request | Response |
 | --- | --- |
-| POST /v2/transcript-links with UUID Idempotency-Key, known Content-Length, JSON deviceId, title and ordered messages of role, text, images (base64 JPEG strings) | id, title, created (epoch ms), count and url. Same operation and bytes return the same record. Conflicting reuse or revoked operation fails. |
+| POST /v2/transcript-links with UUID Idempotency-Key, known Content-Length, JSON deviceId, title, optional agent and ordered messages of role, text, images (base64 JPEG strings) | id, title, created (epoch ms), count and url. Same operation and bytes return the same record. Conflicting reuse or revoked operation fails. |
 | GET /v2/transcript-links | items sorted newest first, limited by the 100 active shares per account. Check this list after an ambiguous network result before creating another link. |
 | DELETE /v2/transcript-links/{id} | 204 for revocation by creating account. Unknown and unauthorized shares unavailable. |
 | GET /s/{id}.{nonce} on go.mrlgs.net | Static reader. First JSON fetch determines availability. No account controls or app service worker. |
 | GET /v2/public-links/{id}.{nonce}/p{n} or /i{n} | Zero-based page with title/count/pages/messages, 50 rows per page and numeric image references, or JPEG. All requests recheck account and revocation. |
+
+The optional agent display name is limited to 100 characters and falls back to Agent for
+legacy snapshots. Optional chartOffsets are ordered UTF-16 positions in the text for the first
+N images (up to 32 per message). Other images follow the prose. Upgrade Gateway and the
+reader before distributing the updated app so older services do not discard those fields.
 
 Client verifies two passes of the same ordered persisted history, including compacted rows.
 The history limits and failures still apply. Device API access is needed to create, not to read.
