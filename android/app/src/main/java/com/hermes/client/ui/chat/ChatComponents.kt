@@ -275,6 +275,7 @@ class ChatViewportController(restored: ChatViewportAnchor? = null) {
             restoreGeneration++
         }
     }
+    fun hasPendingProse(prefix: String): Boolean = parsingBlocks.any { it.startsWith(prefix) }
     fun parsedOutputContent(key: String): String? = outputParsedContent[key]
     fun updateOutputTail(key: String, y: Float) { outputTailPositions[key] = y }
     fun isOutputTailVisible(key: String): Boolean {
@@ -698,20 +699,18 @@ fun ChatMessageList(
     // with ZERO programmatic scrolling. The previous forward layout chased the tail with an
     // instant scrollToItem every 64ms — the visible stream jitter — and needed pixel-tolerance
     // "did we land" checks that made the jump button unreliable on dense screens.
-    val atBottom by remember(listState) {
+    val atBottom = remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
         }
     }
-    androidx.compose.runtime.SideEffect { semanticViewport.setPinnedToBottom(atBottom) }
-
     // ---- Turn navigation (docs/DESIGN.md §5.4 上一组对话胶囊 / 我的提问) ----------------------
     // The visible span is the only layout-derived value: a small IntRange that changes when an
     // item enters or leaves the viewport, not on every scrolled pixel, so the pill recomposes a
     // handful of times per screen of scrolling rather than per frame.
     val turnGroups = remember(displayMessages) { turnGroups(displayMessages) }
     val turnCount = displayMessages.size
-    val visibleSpan by remember(listState, turnCount) {
+    val visibleSpan = remember(listState, turnCount) {
         derivedStateOf {
             var lowest = Int.MAX_VALUE
             var highest = -1
@@ -723,16 +722,6 @@ fun ChatMessageList(
             if (highest < 0) null else lowest..highest
         }
     }
-    val pillTarget = visibleSpan?.let { span ->
-        turnPillFor(
-            turnGroups,
-            topVisibleMessageIndex = span.first,
-            visibleMessageRange = span,
-            atBottom = atBottom,
-            searchOpen = searchOpen,
-        )
-    }
-    val currentGroupIndex = visibleSpan?.let { groupIndexOf(turnGroups, it.first) } ?: turnGroups.lastIndex
     val turnTopInsetPx = with(androidx.compose.ui.platform.LocalDensity.current) { (2.dp - TURN_SPACING).roundToPx() }
     // One owner for programmatic turn jumps, mirroring bottomRequests: a user drag steals the
     // scroll mutex and surfaces as CancellationException, which is the user's call.
@@ -818,6 +807,7 @@ fun ChatMessageList(
     val latestPromptListOpened by androidx.compose.runtime.rememberUpdatedState(onPromptListOpened)
     LaunchedEffect(promptListOpen) { if (promptListOpen) latestPromptListOpened() }
     if (promptListOpen) {
+        val currentGroupIndex = visibleSpan.value?.let { groupIndexOf(turnGroups, it.first) } ?: turnGroups.lastIndex
         val rows = remember(turnGroups, displayMessages, currentGroupIndex, language) {
             promptRows(turnGroups, displayMessages, currentGroupIndex, language) { formatTimeSeparator(it, language) }
         }
@@ -833,10 +823,6 @@ fun ChatMessageList(
             },
             onDismiss = { promptListOpen = false },
         )
-    }
-    val isDragged by listState.interactionSource.collectIsDraggedAsState()
-    LaunchedEffect(isDragged) {
-        if (isDragged) semanticViewport.cancelRestoreForUser()
     }
     // Capture an exact same-width fallback when a gesture settles. Unlike observing offsets, this
     // emits only at the beginning/end of a scroll, so it does not put per-frame work back onto the
@@ -1202,7 +1188,9 @@ fun ChatMessageList(
         viewport = semanticViewport,
         toolDataPlaceholder = toolDataPlaceholder,
     )
-    CompositionLocalProvider(LocalChatViewportController provides semanticViewport) {
+    val historyScope = key(sessionId) { androidx.compose.runtime.rememberCoroutineScope() }
+    val history = remember(historyScope) { HistoryMarkdown(historyScope) }
+    CompositionLocalProvider(LocalChatViewportController provides semanticViewport, LocalHistoryMarkdown provides history) {
     Box(modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -1280,13 +1268,23 @@ fun ChatMessageList(
                 val previousTs = if (index > 0) displayMessages[index - 1].timestamp else null
                 val turnAnchorKey = "${msg.id}:turn"
                 val turnViewport = LocalChatViewportController.current
+                val incoming = remember(history, turnAnchorKey, msg.text) { IncomingTurn() }
+                val prosePrefix = "${msg.id}:markdown:"
                 androidx.compose.runtime.DisposableEffect(turnViewport, turnAnchorKey) {
                     onDispose { turnViewport?.removeBlock(turnAnchorKey) }
                 }
                 Column(
                     Modifier
                         .padding(top = TURN_SPACING)
-                        .onGloballyPositioned { turnViewport?.updateBlock(turnAnchorKey, it.boundsInWindow(clipBounds = false)) },
+                        .onGloballyPositioned {
+                            turnViewport?.updateBlock(turnAnchorKey, it.boundsInWindow(clipBounds = false))
+                            if (msg.role == Role.ASSISTANT && !msg.isStreaming && !smoothLiveResize) {
+                                incoming.placed(
+                                    listState, msg.id, it.size.height,
+                                    semanticViewport.hasPendingProse(prosePrefix), semanticViewport.isRestoring(),
+                                )
+                            }
+                        },
                 ) {
                     if (showsTimeSeparator(previousTs, msg.timestamp)) {
                         Text(
@@ -1341,83 +1339,12 @@ fun ChatMessageList(
                     style = MaterialTheme.typography.labelLarge)
             }
         }
-        // Turn-jump pill: names the group under the viewport's top edge once its prompt has left
-        // the screen; a plain fade so it never shifts the transcript. The last content is held
-        // through the exit fade so the label does not blank out while disappearing.
-        val pillContent = pillTarget?.let { target ->
-            val group = turnGroups.getOrNull(target.groupIndex) ?: return@let null
-            val prompt = group.promptIndex?.let { displayMessages.getOrNull(it) }
-            val label = if (prompt == null) localized(language, "会话开始", "Start of chat") else promptSummary(prompt, language)
-            Triple(target.groupIndex, label, target.showList)
-        }
-        var heldPillContent by remember { mutableStateOf(pillContent) }
-        if (pillContent != null && pillContent != heldPillContent) {
-            androidx.compose.runtime.SideEffect { heldPillContent = pillContent }
-        }
-        // Scroll-indicator timing (docs/DESIGN.md §5.4): the pill fades TURN_PILL_IDLE_HIDE_MS after
-        // the list settles and comes straight back when it moves. collectLatest cancels a pending
-        // hide the moment a new scroll begins. It stays tappable until the fade starts.
-        var pillIdleHidden by remember(sessionId) { mutableStateOf(false) }
-        LaunchedEffect(listState, sessionId) {
-            androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress }
-                .distinctUntilChanged()
-                .collectLatest { scrolling ->
-                    if (scrolling) {
-                        pillIdleHidden = false
-                    } else {
-                        delay(TURN_PILL_IDLE_HIDE_MS)
-                        pillIdleHidden = true
-                    }
-                }
-        }
-        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-            // 92% per Stitch 基线-聊天页/滑动引导胶囊 (was 70%). This is only a backstop: the
-            // label's own 190dp cap (TURN_PILL_LABEL_MAX_WIDTH) is what actually decides the width.
-            val pillMaxWidth = maxWidth * 0.92f
-            androidx.compose.animation.AnimatedVisibility(
-                visible = initialPresentationReady && pillContent != null && !pillIdleHidden,
-                enter = androidx.compose.animation.fadeIn(animationSpec = tween(com.hermes.client.ui.theme.Motion.DurationShort)),
-                exit = androidx.compose.animation.fadeOut(animationSpec = tween(com.hermes.client.ui.theme.Motion.DurationShort)),
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
-            ) {
-                val content = pillContent ?: heldPillContent
-                if (content != null) {
-                    val (groupIndex, label, showList) = content
-                    TurnJumpPill(
-                        label = label,
-                        showList = showList,
-                        onJump = { jumpToGroup(groupIndex) },
-                        onOpenList = { promptListOpen = true },
-                        modifier = Modifier.widthIn(max = pillMaxWidth),
-                    )
-                }
-            }
-        }
-        // Hidden while ANY scroll (drag or fling) is in progress: the tap that arrests a hard
-        // fling is the same gesture users aim at the conversation, and with the button already
-        // materialized under the thumb it used to swallow that tap as a click -> scrollToItem(0)
-        // -> the "sudden snap to bottom". While scrolling the node simply does not exist, so the
-        // arresting tap cannot hit it. Avoid an exit animation here: AnimatedVisibility keeps its
-        // exiting subtree interactive until the fade completes, recreating the same ghost target.
-        if (scrollToBottomShown(initialPresentationReady, atBottom, listState.isScrollInProgress, searchOpen)) {
-            Surface(
-                onClick = { bottomRequests.trySend(Unit) },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 6.dp,
-            ) {
-                Icon(
-                    Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = localized(language, "回到最新消息", "Jump to latest message"),
-                    // Neutral tint + 48dp target: this is a navigation aid, not a semantic
-                    // action, so it follows the composer's quiet icon language instead of
-                    // spending accent color (audit: accent density already runs high).
-                    modifier = Modifier.padding(12.dp).size(24.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        ChatScrollControls(
+            listState, semanticViewport, sessionId, visibleSpan, atBottom, initialPresentationReady,
+            searchOpen, history, displayMessages, turnGroups, jumpToGroup,
+            onOpenList = { promptListOpen = true },
+            onLatest = { bottomRequests.trySend(Unit) },
+        )
         if (enteredWithoutContent && transcriptAlpha < 1f) {
             ChatHistorySkeleton(
                 Modifier
@@ -1437,6 +1364,129 @@ fun ChatMessageList(
             )
         }
     }
+    }
+}
+
+// Read scroll state in a separate restart scope. Crossing a row boundary should update
+// navigation and prefetch without rebuilding the transcript or scanning process state.
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.ChatScrollControls(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    semanticViewport: ChatViewportController,
+    sessionId: String,
+    spanState: androidx.compose.runtime.State<IntRange?>,
+    bottomState: androidx.compose.runtime.State<Boolean>,
+    initialPresentationReady: Boolean,
+    searchOpen: Boolean,
+    history: HistoryMarkdown,
+    displayMessages: List<ChatMessage>,
+    turnGroups: List<TurnGroup>,
+    jumpToGroup: (Int) -> Unit,
+    onOpenList: () -> Unit,
+    onLatest: () -> Unit,
+) {
+    val language = LocalAppLanguage.current
+    val atBottom = bottomState.value
+    val visibleSpan = spanState.value
+    androidx.compose.runtime.SideEffect { semanticViewport.setPinnedToBottom(atBottom) }
+    val isDragged by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(isDragged) {
+        if (isDragged) semanticViewport.cancelRestoreForUser()
+    }
+    if (initialPresentationReady) visibleSpan?.let { span ->
+        // Look through the intervening user prompt (often on screen for only one frame).
+        fun neighbor(index: Int, step: Int): ChatMessage? {
+            val next = displayMessages.getOrNull(index + step)
+            return if (next?.role == Role.USER) displayMessages.getOrNull(index + 2 * step) else next
+        }
+        PrepareHistoryNeighbor(history, neighbor(span.last, 1))
+        PrepareHistoryNeighbor(history, neighbor(span.first, -1))
+    }
+    val pillTarget = visibleSpan?.let { span ->
+        turnPillFor(
+            turnGroups,
+            topVisibleMessageIndex = span.first,
+            visibleMessageRange = span,
+            atBottom = atBottom,
+            searchOpen = searchOpen,
+        )
+    }
+    // Turn-jump pill: names the group under the viewport's top edge once its prompt has left
+    // the screen; a plain fade so it never shifts the transcript. The last content is held
+    // through the exit fade so the label does not blank out while disappearing.
+    val pillContent = pillTarget?.let { target ->
+        val group = turnGroups.getOrNull(target.groupIndex) ?: return@let null
+        val prompt = group.promptIndex?.let { displayMessages.getOrNull(it) }
+        val label = if (prompt == null) localized(language, "会话开始", "Start of chat") else promptSummary(prompt, language)
+        Triple(target.groupIndex, label, target.showList)
+    }
+    var heldPillContent by remember { mutableStateOf(pillContent) }
+    if (pillContent != null && pillContent != heldPillContent) {
+        androidx.compose.runtime.SideEffect { heldPillContent = pillContent }
+    }
+    // Scroll-indicator timing (docs/DESIGN.md §5.4): the pill fades TURN_PILL_IDLE_HIDE_MS after
+    // the list settles and comes straight back when it moves. collectLatest cancels a pending
+    // hide the moment a new scroll begins. It stays tappable until the fade starts.
+    var pillIdleHidden by remember(sessionId) { mutableStateOf(false) }
+    LaunchedEffect(listState, sessionId) {
+        androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collectLatest { scrolling ->
+                if (scrolling) {
+                    pillIdleHidden = false
+                } else {
+                    delay(TURN_PILL_IDLE_HIDE_MS)
+                    pillIdleHidden = true
+                }
+            }
+    }
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+        // 92% per Stitch 基线-聊天页/滑动引导胶囊 (was 70%). This is only a backstop: the
+        // label's own 190dp cap (TURN_PILL_LABEL_MAX_WIDTH) is what actually decides the width.
+        val pillMaxWidth = maxWidth * 0.92f
+        androidx.compose.animation.AnimatedVisibility(
+            visible = initialPresentationReady && pillContent != null && !pillIdleHidden,
+            enter = androidx.compose.animation.fadeIn(animationSpec = tween(com.hermes.client.ui.theme.Motion.DurationShort)),
+            exit = androidx.compose.animation.fadeOut(animationSpec = tween(com.hermes.client.ui.theme.Motion.DurationShort)),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
+        ) {
+            val content = pillContent ?: heldPillContent
+            if (content != null) {
+                val (groupIndex, label, showList) = content
+                TurnJumpPill(
+                    label = label,
+                    showList = showList,
+                    onJump = { jumpToGroup(groupIndex) },
+                    onOpenList = onOpenList,
+                    modifier = Modifier.widthIn(max = pillMaxWidth),
+                )
+            }
+        }
+    }
+    // Hidden while ANY scroll (drag or fling) is in progress: the tap that arrests a hard
+    // fling is the same gesture users aim at the conversation, and with the button already
+    // materialized under the thumb it used to swallow that tap as a click -> scrollToItem(0)
+    // -> the "sudden snap to bottom". While scrolling the node simply does not exist, so the
+    // arresting tap cannot hit it. Avoid an exit animation here: AnimatedVisibility keeps its
+    // exiting subtree interactive until the fade completes, recreating the same ghost target.
+    if (scrollToBottomShown(initialPresentationReady, atBottom, listState.isScrollInProgress, searchOpen)) {
+        Surface(
+            onClick = onLatest,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 6.dp,
+        ) {
+            Icon(
+                Icons.Rounded.KeyboardArrowDown,
+                contentDescription = localized(language, "回到最新消息", "Jump to latest message"),
+                // Neutral tint + 48dp target: this is a navigation aid, not a semantic
+                // action, so it follows the composer's quiet icon language instead of
+                // spending accent color (audit: accent density already runs high).
+                modifier = Modifier.padding(12.dp).size(24.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -2382,6 +2432,7 @@ internal fun AssistantTurn(
                                 when (block) {
                                     is AssistantDisplayBlock.Prose -> AssistantMarkdownBlock(
                                         content = block.content,
+                                        settled = !msg.isStreaming && !smoothLiveResize,
                                         anchorKey = "${msg.id}:markdown:$blockIndex",
                                         onOpenTableFullscreen = onOpenTableFullscreen,
                                         modifier = Modifier.testTag("chat-block-${msg.id}-$blockIndex"),
@@ -2522,6 +2573,7 @@ internal fun AssistantMarkdownBlock(
     onOpenTableFullscreen: (String) -> Unit,
     modifier: Modifier = Modifier,
     searchRangeOffset: Int = 0,
+    settled: Boolean = false,
 ) {
     val viewport = LocalChatViewportController.current
     val components = remember(onOpenTableFullscreen, anchorKey) {
@@ -2544,7 +2596,14 @@ internal fun AssistantMarkdownBlock(
     // HG-195: the default clears Success to Loading on every input update. A pending async
     // parse then removes the already visible block, collapsing its height and bouncing the
     // bottom-pinned transcript. Keep that presentation until the next Success is ready.
-    val markdownState = com.mikepenz.markdown.model.rememberMarkdownState(renderable, retainState = true)
+    // A live block must keep its existing parser when it settles (no blank completion frame).
+    val history = LocalHistoryMarkdown.current
+    val startedSettled = remember(history, anchorKey) { settled }
+    val markdownState = if (history != null && startedSettled && settled) {
+        rememberHistoryBlock(history, HistoryBlock(anchorKey, renderable))
+    } else {
+        com.mikepenz.markdown.model.rememberMarkdownState(renderable, retainState = true)
+    }
     val parsed by markdownState.state.collectAsState()
     // Read during composition, not only inside SideEffect: otherwise the metadata observer
     // misses parser-only updates even though HermesMarkdown itself displays the final text.

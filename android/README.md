@@ -1,3 +1,9 @@
+HG-297 keeps parsed, settled Markdown blocks in a bounded cache for the mounted chat.
+It prepares nearby replies without rendering them and compensates for late text growth when
+scrolling toward newer messages. Cached text is measured again at the current width and font scale.
+Scroll controls and neighbor preparation observe viewport changes separately from the transcript.
+See `../docs/ANDROID_SMOKE.md` for the scroll checks.
+
 HG-296 reads pins from the selected Hermes backend. While the list is visible it checks
 every 15 seconds under normal conditions. Old local pins are offered for explicit import,
 which affects everyone sharing that Mac and profile. Unmatched records are never uploaded.
