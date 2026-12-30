@@ -25,7 +25,9 @@ import java.util.concurrent.atomic.AtomicReference
 class StreamReentryTest {
     @get:Rule val compose = createComposeRule()
     private val question = ChatMessage("u", Role.USER, "提问")
-    private val fullText = "已有正文。".repeat(600) + "回答末尾"
+    // This test uses the parser as its clock-independent signal, so exercise a
+    // formatted prefix even on the very first reveal tick.
+    private val fullText = "已有正文**进度**。" + "已有正文。".repeat(598) + "回答末尾"
 
     @Test fun delayedRuntimeSnapshotDoesNotReplayExistingStream() = exercise(null)
     @Test fun returnToStreamSkipsTextGeneratedWhileAway() = exercise(true)

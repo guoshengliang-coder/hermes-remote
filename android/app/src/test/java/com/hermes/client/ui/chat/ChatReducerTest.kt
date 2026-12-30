@@ -15,6 +15,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatReducerTest {
+    @Test fun repeatedWordsSurviveChunkingAndCompletionReplacesTheTail() {
+        for (parts in listOf(listOf("继续", "继续", "。"), listOf("继续继续。"))) {
+            var state = ChatUiState.empty()
+            for (part in parts) state = state.reduce(ev("message.delta") { put("text", part) })
+            assertEquals("继续继续。", state.messages.single().text)
+            val final = state.reduce(ev("message.complete") { put("text", "继续继续！") })
+            assertEquals("继续继续！", final.messages.single().text)
+        }
+    }
+
     @Test fun foldedAssistantRowsKeepEachReasoningPreviewSource() {
         val first = ChatMessage("a1", Role.ASSISTANT, "first", thinking = "one",
             thinkingParts = listOf(com.hermes.client.domain.HistoryThinkingPart("one",

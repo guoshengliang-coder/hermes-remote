@@ -149,6 +149,10 @@ internal fun StreamingOutputHaptics(
     val latestConfig by rememberUpdatedState(config.normalized())
     val policy = remember(sessionId) { OutputHapticPolicy() }
     val run = remember(sessionId, source?.id) { OutputHapticRun() }
+    val runAllowed = run.allows(source, generating)
+    // Keep stream admission and cooldown across toggles. Leaving the effects cancels playback
+    // and resets eligibility, so re-enabling starts with a silent baseline.
+    if (!enabled) return
     val latestSource by rememberUpdatedState(source)
     val latestGenerating by rememberUpdatedState(generating)
     val paintedProse = remember(sessionId) { ParsedOutputHapticPresentation() }
@@ -160,8 +164,7 @@ internal fun StreamingOutputHaptics(
         finalOutputHapticBlocks(source?.takeIf { !it.isStreaming }?.organizedForDisplay(), toolDataPlaceholder)
     }
     val latestFinalPresentation by rememberUpdatedState(finalPresentation)
-    val runAllowed = run.allows(source, generating)
-    val allowed = enabled && runAllowed && source?.tools?.none { it.status == ToolStatus.RUNNING } == true
+    val allowed = runAllowed && source?.tools?.none { it.status == ToolStatus.RUNNING } == true
     val latestAllowed by rememberUpdatedState(allowed)
     DisposableEffect(lifecycle, policy) {
         val cancellation = object : DefaultLifecycleObserver {
