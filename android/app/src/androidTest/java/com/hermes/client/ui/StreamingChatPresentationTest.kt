@@ -87,24 +87,53 @@ class StreamingChatPresentationTest {
             var width = 0
             var height = 0
             scenario.onActivity { width = it.window.decorView.width; height = it.window.decorView.height }
+            fun readingPosition() = checkNotNull(viewport.blockTop("a:markdown:0"))
+            fun awaitStablePosition(): Float {
+                var last = Float.NaN
+                var since = 0L
+                awaitOnUi("stable paragraph position") {
+                    val now = SystemClock.uptimeMillis()
+                    val top = readingPosition()
+                    if (top != last) {
+                        last = top
+                        since = now
+                    }
+                    now - since >= 250
+                }
+                return last
+            }
             val start = SystemClock.uptimeMillis()
             for (step in 0..20) {
                 val action = when (step) { 0 -> MotionEvent.ACTION_DOWN; 20 -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
                 val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, width * 0.5f, height * (0.25f + 0.5f * step / 20), 0)
                 try { instrument.sendPointerSync(event) } finally { event.recycle() }
+                if (step == 8) {
+                    val held = awaitStablePosition()
+                    scenario.onActivity {
+                        state.value = state.value.copy(messages = state.value.messages.map {
+                            if (it.id == "a") it.copy(text = prefix + tail + "\n\n新增一段。") else it
+                        })
+                    }
+                    awaitOnUi("append under finger") { viewport.parsedOutputContent("a:markdown:3") != null }
+                    assertEquals("held finger", held, awaitStablePosition(), 1f)
+                }
                 SystemClock.sleep(20)
             }
             awaitOnUi("drag moved away from bottom") {
                 !list.isScrollInProgress && (list.firstVisibleItemIndex != 0 || list.firstVisibleItemScrollOffset != 0)
             }
+            val anchor = awaitStablePosition()
             var index = 0
             scenario.onActivity {
                 index = list.firstVisibleItemIndex
                 state.value = state.value.copy(messages = state.value.messages.map {
-                    if (it.id == "a") it.copy(text = prefix + tail + "\n\n来源：本月工作室周报。", isStreaming = false) else it
+                    if (it.id == "a") it.copy(text = prefix + tail + "\n\n新增一段。\n\n来源：本月工作室周报。", isStreaming = false) else it
                 }, isGenerating = false)
             }
-            SystemClock.sleep(800)
+            awaitOnUi("final paragraph parsed") {
+                viewport.parsedOutputContent("a:markdown:4")?.contains("本月工作室周报") == true
+            }
+            assertEquals("completion position", anchor, awaitStablePosition(), 1f)
             scenario.onActivity {
                 assertEquals("completion must not pull a manual reader back to the bottom", index, list.firstVisibleItemIndex)
                 assertTrue(list.firstVisibleItemIndex != 0 || list.firstVisibleItemScrollOffset != 0)

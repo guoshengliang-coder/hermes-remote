@@ -151,3 +151,48 @@ internal class IncomingTurn {
         if (previous != null && size > previous) list.dispatchRawDelta((size - previous).toFloat())
     }
 }
+
+/**
+ * A reverse list anchors the first visible item by its bottom. For a reader inside the
+ * live reply the stable edge is its top: add only the change in measured height, preserving
+ * any concurrent drag/fling. Older first-visible turns already have their own lazy anchor.
+ */
+internal class LiveTurnHeight {
+    private var height: Int? = null
+    val tracking get() = height != null
+    // The lazy list applies dispatchRawDelta in its next placement. Bridge just the current
+    // placement, including on slow frames where that pass may miss the next screen refresh.
+    var placementOffset by mutableIntStateOf(0)
+        private set
+
+    private var pending = 0
+    // On a drag starting mid-reveal, compare against what was actually visible.
+    var revealOffset = 0
+
+    fun clear() {
+        revealOffset = 0
+        height = null
+        placementOffset = 0
+        pending = 0
+    }
+
+    fun placed(list: LazyListState, size: Int, keepTracking: Boolean, skip: Boolean) {
+        val previous = height?.minus(revealOffset)
+        // Keep the baseline until the final parse has actually reached layout.
+        height = size.takeIf { keepTracking }
+        placementOffset = 0
+        pending = 0
+        if (skip || previous == null || previous == size) return
+        val first = list.firstVisibleItemIndex
+        if (first > 1 || (first == 0 && list.firstVisibleItemScrollOffset == 0)) return
+        pending = size - previous
+        placementOffset = pending
+    }
+
+    // Dispatch can synchronously remeasure the list at a boundary. Never do it in onPlaced.
+    fun commit(list: LazyListState) {
+        val delta = pending
+        pending = 0
+        if (delta != 0) list.dispatchRawDelta(delta.toFloat())
+    }
+}

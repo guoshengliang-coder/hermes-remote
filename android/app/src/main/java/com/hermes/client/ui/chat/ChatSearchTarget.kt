@@ -58,6 +58,7 @@ internal class SearchTextTarget(private val enabled: Boolean) {
 internal fun rememberSearchTextTarget(): SearchTextTarget {
     val context = LocalChatSearch.current.takeIf { LocalTurnIsCurrentHit.current }
     val target = remember(context) { SearchTextTarget(context != null) }
+    if (context == null) return target
     val pendingParses = LocalChatViewportController.current?.pendingParses ?: 0
     LaunchedEffect(target, target.rectangle, target.placed, pendingParses) {
         val rectangle = target.rectangle ?: return@LaunchedEffect

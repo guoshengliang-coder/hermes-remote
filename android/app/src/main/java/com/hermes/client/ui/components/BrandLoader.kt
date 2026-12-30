@@ -80,9 +80,8 @@ fun LoadingDots(
     contentDescription: String? = null,
 ) {
     val still = reduceMotion()
-    var phase = 0f
-    if (!still) {
-        phase = rememberInfiniteTransition(label = "loading-dots").animateFloat(
+    val animation = if (still) null else {
+        rememberInfiniteTransition(label = "loading-dots").animateFloat(
             initialValue = 0f,
             targetValue = 3f,
             animationSpec = infiniteRepeatable(
@@ -90,7 +89,7 @@ fun LoadingDots(
                 repeatMode = RepeatMode.Restart,
             ),
             label = "loading-dots-phase",
-        ).value
+        )
     }
     val warmGrey = MaterialTheme.colorScheme.onSurfaceVariant
     val mutedCobalt = androidx.compose.ui.graphics.lerp(warmGrey, color, 0.58f)
@@ -103,6 +102,7 @@ fun LoadingDots(
                 progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
             },
     ) {
+        val phase = animation?.value ?: 0f
         val radius = LoadingDotDiameter.toPx() / 2f
         val gap = LoadingDotGap.toPx()
         repeat(3) { index ->

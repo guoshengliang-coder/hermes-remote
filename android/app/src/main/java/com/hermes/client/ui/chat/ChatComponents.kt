@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -132,6 +134,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -255,14 +260,18 @@ class ChatViewportController(restored: ChatViewportAnchor? = null) {
         latestLazyItemIndex = index
         latestLazyItemOffset = offset
     }
+    internal fun blockTop(key: String): Float? = blockBounds[key]?.top
     fun updateBlock(key: String, bounds: Rect) { blockBounds[key] = bounds }
     private val outputTailPositions = mutableMapOf<String, Float>()
     private val outputParsedContent = mutableMapOf<String, String?>()
     private val parsingBlocks = mutableSetOf<String>()
+    // Retained Success may still describe the previous input while its replacement parses.
+    private val retainedBlocks = mutableSetOf<String>()
     private var restoreAwaitingParse = false
     var pendingParses by androidx.compose.runtime.mutableIntStateOf(0)
         private set
-    fun updateOutputParsedContent(key: String, content: String?) {
+    fun updateOutputParsedContent(key: String, content: String?, retained: Boolean = false) {
+        if (retained) retainedBlocks.add(key) else retainedBlocks.remove(key)
         // Loading is not a new parsed presentation. Keep the last published success until
         // its replacement succeeds or removeBlock disposes it; slow parsing must not erase
         // the baseline and suppress the first growth of every rendered snapshot.
@@ -275,6 +284,9 @@ class ChatViewportController(restored: ChatViewportAnchor? = null) {
             restoreGeneration++
         }
     }
+    internal fun waitingForFinalLayout(prefix: String) =
+        hasPendingProse(prefix) || retainedBlocks.any { it.startsWith(prefix) }
+
     fun hasPendingProse(prefix: String): Boolean = parsingBlocks.any { it.startsWith(prefix) }
     fun parsedOutputContent(key: String): String? = outputParsedContent[key]
     fun updateOutputTail(key: String, y: Float) { outputTailPositions[key] = y }
@@ -285,6 +297,7 @@ class ChatViewportController(restored: ChatViewportAnchor? = null) {
             y > viewport.top && y <= viewport.bottom
     }
     fun removeBlock(key: String) {
+        retainedBlocks.remove(key)
         blockBounds.remove(key); outputTailPositions.remove(key); outputParsedContent.remove(key)
         parsingBlocks.remove(key)
         pendingParses = parsingBlocks.size
@@ -564,7 +577,7 @@ fun ChatMessageList(
         semanticViewport.onConfigurationWidth(configurationWidth)
         onDispose { }
     }
-    val visibleProcesses = state.backgroundProcesses.filter { it.running }
+    val visibleProcesses = remember(state.backgroundProcesses) { state.backgroundProcesses.filter { it.running } }
     val visibleSubagents = state.subagents
     // Hermes stores a tool-using answer as multiple adjacent assistant records. Present them as
     // one consumer-facing turn so the action row appears once and acts on the complete answer.
@@ -579,10 +592,12 @@ fun ChatMessageList(
     // message.complete — per-token regex passes would approach O(n²).
     val toolDataPlaceholder = localized(language, "工具数据接收中…", "Receiving tool data…")
     val latestMessages by rememberUpdatedState(state.messages)
-    val latestAssistantSource by rememberUpdatedState(state.messages.latestAssistantTurnSource())
+    val assistantSource = remember(state.messages) { state.messages.latestAssistantTurnSource() }
+    val latestAssistantSource by rememberUpdatedState(assistantSource)
     val latestPlaceholder by rememberUpdatedState(toolDataPlaceholder)
     // The reveal cursor belongs to this mounted page, not to the saved conversation. Restoring
     // it after a run grew or finished off-screen would replay already-existing text.
+    var touchingTail by remember(sessionId) { mutableStateOf(false) }
     var activeStreamId by remember(sessionId) { mutableStateOf<String?>(null) }
     var revealedCount by remember(sessionId) { androidx.compose.runtime.mutableIntStateOf(0) }
     var renderedTail by remember(sessionId) { mutableStateOf<ChatMessage?>(null) }
@@ -616,6 +631,14 @@ fun ChatMessageList(
                 renderedTail = newest.copy(text = "", thinking = "", tools = emptyList(), images = emptyList(), files = emptyList())
             }
             if (newest != null && newest.id == activeStreamId) {
+                // Between down and touch slop the list still reports "at bottom".
+                // Hold presentation (including completion) only, never event processing.
+                if (touchingTail && listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset == 0
+                ) {
+                    delay(STREAM_RENDER_INTERVAL_MS)
+                    continue
+                }
                 val target = newest.text.length
                 // An authoritative completion may correct/shorten the last delta. That is the only
                 // legal backwards move; ordinary streaming prefixes are strictly monotone.
@@ -641,7 +664,9 @@ fun ChatMessageList(
                     // Keep ownership of the live-tail item until its height animation reaches the
                     // exact final Markdown measurement. Releasing after one frame disabled that
                     // animation mid-flight and reintroduced a small completion snap.
-                    delay(STREAM_SIZE_ANIMATION_MS.toLong())
+                    val published = android.os.SystemClock.uptimeMillis()
+                    repeat(5) { androidx.compose.runtime.withFrameNanos { } }
+                    delay(STREAM_SIZE_ANIMATION_MS - (android.os.SystemClock.uptimeMillis() - published))
                     if (latestAssistantSource?.id == newest.id && latestAssistantSource?.isStreaming == false) {
                         activeStreamId = null
                         renderedTail = null
@@ -655,7 +680,7 @@ fun ChatMessageList(
     // Keep the authoritative final record out of the settled prefix while its visual buffer drains.
     // A newly observed streaming record starts as an empty indicator instead of flashing a burst
     // of text and then rewinding when the reveal executor gets its first frame.
-    val presentingSource = state.messages.latestAssistantTurnSource()?.takeIf { source ->
+    val presentingSource = assistantSource?.takeIf { source ->
         source.isStreaming || source.id == activeStreamId
     }
     val latestUserIndex = state.messages.indexOfLast { it.role == Role.USER }
@@ -1188,8 +1213,13 @@ fun ChatMessageList(
         viewport = semanticViewport,
         toolDataPlaceholder = toolDataPlaceholder,
     )
+    // Keep raw network packets out of the lazy content lambda until the next
+    // paced presentation is ready.
+    val presenting = presentingSource != null
+    val runStartedAt = state.runStartedAt
     val historyScope = key(sessionId) { androidx.compose.runtime.rememberCoroutineScope() }
     val history = remember(historyScope) { HistoryMarkdown(historyScope) }
+    val live = remember(history, displayKeys.lastOrNull()) { LiveTurnHeight() }
     CompositionLocalProvider(LocalChatViewportController provides semanticViewport, LocalHistoryMarkdown provides history) {
     Box(modifier.fillMaxSize()) {
         LazyColumn(
@@ -1206,6 +1236,17 @@ fun ChatMessageList(
                 .onSizeChanged { semanticViewport.onViewportWidth(it.width) }
                 // A simple tap on conversation whitespace exits the expanded composer. Drag gestures
                 // remain scrolling gestures, and taps consumed by message actions are left alone.
+                .pointerInput(sessionId, listState) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        touchingTail = true
+                        try {
+                            while (awaitPointerEvent().changes.any { it.pressed }) Unit
+                        } finally {
+                            touchingTail = false
+                        }
+                    }
+                }
                 .pointerInput(onBlankAreaTap) { detectTapGestures { onBlankAreaTap() } }
                 .nestedScroll(imeDismissConnection)
                 .padding(horizontal = 22.dp, vertical = 10.dp),
@@ -1236,7 +1277,7 @@ fun ChatMessageList(
                             // the indicator belongs to the session's run, so it lives in this
                             // permanent slot rather than in a bubble that may not exist.
                             if (sessionRunIndicator) {
-                                RunningStatusLine(sessionRunPlaceholder(sessionId, state.runStartedAt))
+                                RunningStatusLine(sessionRunPlaceholder(sessionId, runStartedAt))
                             }
                             if (visibleSubagents.isNotEmpty()) SubagentsCard(visibleSubagents)
                             if (processesVisible) BackgroundProcessesCard(visibleProcesses)
@@ -1264,10 +1305,14 @@ fun ChatMessageList(
                 // included. AssistantTurn itself withholds it while the turn is still streaming;
                 // 重新生成 stays on the latest turn only, through canRegenerate.
                 val showAssistantActions = true
-                val smoothLiveResize = index == displayMessages.lastIndex && presentingSource != null
+                val smoothLiveResize = index == displayMessages.lastIndex && presenting
                 val previousTs = if (index > 0) displayMessages[index - 1].timestamp else null
                 val turnAnchorKey = "${msg.id}:turn"
                 val turnViewport = LocalChatViewportController.current
+                val latestReply = reversed == 0 && msg.role == Role.ASSISTANT
+                if (latestReply) androidx.compose.runtime.DisposableEffect(live) {
+                    onDispose { live.clear() }
+                }
                 val incoming = remember(history, turnAnchorKey, msg.text) { IncomingTurn() }
                 val prosePrefix = "${msg.id}:markdown:"
                 androidx.compose.runtime.DisposableEffect(turnViewport, turnAnchorKey) {
@@ -1276,9 +1321,29 @@ fun ChatMessageList(
                 Column(
                     Modifier
                         .padding(top = TURN_SPACING)
+                        .then(
+                            if (latestReply) {
+                                Modifier.onPlaced {
+                                    live.placed(
+                                        listState, it.size.height,
+                                        keepTracking = smoothLiveResize ||
+                                            (live.tracking && semanticViewport.waitingForFinalLayout(prosePrefix)),
+                                        skip = semanticViewport.isRestoring() || searchOpen,
+                                    )
+                                }.onGloballyPositioned { live.commit(listState) }
+                            } else Modifier
+                        )
+                        .then(if (smoothLiveResize) liveReplySize(listState, live) else Modifier)
+                        // A visible prompt shares the reply's movement. Bridging only the reply
+                        // would briefly change the spacing between them during a slow frame.
+                        .then(
+                            if (presenting || live.tracking) {
+                                Modifier.offset { androidx.compose.ui.unit.IntOffset(0, live.placementOffset) }
+                            } else Modifier
+                        )
                         .onGloballyPositioned {
                             turnViewport?.updateBlock(turnAnchorKey, it.boundsInWindow(clipBounds = false))
-                            if (msg.role == Role.ASSISTANT && !msg.isStreaming && !smoothLiveResize) {
+                            if (!smoothLiveResize && !(latestReply && live.tracking) && msg.role == Role.ASSISTANT && !msg.isStreaming) {
                                 incoming.placed(
                                     listState, msg.id, it.size.height,
                                     semanticViewport.hasPendingProse(prosePrefix), semanticViewport.isRestoring(),
@@ -2343,21 +2408,6 @@ internal fun AssistantTurn(
         Column(
             Modifier
                 .fillMaxWidth()
-                // A streamed Markdown tail grows in line-sized steps and may briefly shrink when
-                // an unfinished construct resolves. Animate only the live tail's measured height:
-                // settled history remains immediate, while reverseLayout receives a continuous
-                // size curve instead of alternating one-frame jumps.
-                .then(
-                    if (smoothLiveResize) {
-                        Modifier.animateContentSize(
-                            animationSpec = tween(
-                                durationMillis = STREAM_SIZE_ANIMATION_MS,
-                                easing = LinearOutSlowInEasing,
-                            ),
-                            alignment = Alignment.BottomStart,
-                        )
-                    } else Modifier
-                )
                 // No conditional padding here: the border draws within existing bounds, so
                 // toggling it causes no layout shift (a conditional .padding would). A search hit
                 // draws nothing at all now (HG-46); only the turn-jump landing still outlines.
@@ -2561,6 +2611,26 @@ internal fun AssistantTurn(
     }
 }
 
+// A deliberately small alphabet. Punctuation that can start Markdown, a URL, an
+// entity or a list, indentation and line breaks all go through the normal renderer.
+internal fun literalChatLine(text: String): Boolean =
+    text.isNotEmpty() && text.first() != ' ' && text.last() != ' ' &&
+        text.all { it.isLetterOrDigit() || it in " ，。！？、；：（）“”‘’,?" }
+
+private class LiteralPrefix {
+    var last: String? = null
+}
+
+@Composable
+private fun LiteralParagraph(text: String, style: androidx.compose.ui.text.TextStyle, modifier: Modifier) {
+    Box(
+        modifier.padding(top = MD_BLOCK).fillMaxWidth().wrapContentWidth().widthIn(max = READING_WIDTH)
+            .fillMaxWidth().padding(vertical = 6.dp),
+    ) {
+        Text(text, style = style)
+    }
+}
+
 /**
  * Assistant prose, rendered. Deliberately not private: the bot transcript is a second renderer
  * over the same history, and when it drew this text with a bare [Text] every table, bullet and
@@ -2576,9 +2646,6 @@ internal fun AssistantMarkdownBlock(
     settled: Boolean = false,
 ) {
     val viewport = LocalChatViewportController.current
-    val components = remember(onOpenTableFullscreen, anchorKey) {
-        chatMarkdownComponents(onOpenTableFullscreen, anchorKey)
-    }
     androidx.compose.runtime.DisposableEffect(viewport, anchorKey) {
         onDispose { viewport?.removeBlock(anchorKey) }
     }
@@ -2587,6 +2654,25 @@ internal fun AssistantMarkdownBlock(
         lineHeight = 30.sp,
         letterSpacing = 0.sp,
     )
+    val history = LocalHistoryMarkdown.current
+    val startedSettled = remember(history, anchorKey) { settled }
+    val measured = modifier.onGloballyPositioned {
+        viewport?.updateBlock(anchorKey, it.boundsInWindow(clipBounds = false))
+        // Use the unclipped bottom: seeing the top of a long answer is not seeing new output.
+        viewport?.updateOutputTail(anchorKey, it.localToWindow(androidx.compose.ui.geometry.Offset(0f, it.size.height.toFloat())).y)
+    }
+    val prefix = remember(history, anchorKey) { LiteralPrefix() }
+    if (!startedSettled && LocalChatSearch.current == null && remember(content) { literalChatLine(content) }) {
+        androidx.compose.runtime.SideEffect {
+            prefix.last = content
+            viewport?.updateOutputParsedContent(anchorKey, content)
+        }
+        LiteralParagraph(content, body, measured)
+        return
+    }
+    val components = remember(onOpenTableFullscreen, anchorKey) {
+        chatMarkdownComponents(onOpenTableFullscreen, anchorKey)
+    }
     val linkStyles = hermesLinkStyles()
     // Chinese sentences keep their punctuation inside the emphasis and start the next word right
     // after it — exactly the shape CommonMark refuses to close — so `**关键问题：…？**有的话` reached
@@ -2597,8 +2683,6 @@ internal fun AssistantMarkdownBlock(
     // parse then removes the already visible block, collapsing its height and bouncing the
     // bottom-pinned transcript. Keep that presentation until the next Success is ready.
     // A live block must keep its existing parser when it settles (no blank completion frame).
-    val history = LocalHistoryMarkdown.current
-    val startedSettled = remember(history, anchorKey) { settled }
     val markdownState = if (history != null && startedSettled && settled) {
         rememberHistoryBlock(history, HistoryBlock(anchorKey, renderable))
     } else {
@@ -2609,17 +2693,21 @@ internal fun AssistantMarkdownBlock(
     // misses parser-only updates even though HermesMarkdown itself displays the final text.
     val parsedContent = (parsed as? com.mikepenz.markdown.model.State.Success)?.content
     androidx.compose.runtime.SideEffect {
-        viewport?.updateOutputParsedContent(anchorKey, parsedContent)
+        viewport?.updateOutputParsedContent(anchorKey, parsedContent, parsedContent != null && parsedContent != renderable)
     }
+    // The first formatted suffix creates a new parser. Keep the last painted
+    // literal until its replacement is ready, including when search is opened.
+    val lastLiteral = prefix.last
+    if (parsedContent == null && lastLiteral != null) {
+        LiteralParagraph(lastLiteral, body, measured)
+        return
+    }
+    if (lastLiteral != null) androidx.compose.runtime.SideEffect { prefix.last = null }
     HermesMarkdown(
         surface = MarkdownSurface.CHAT,
         state = markdownState,
         searchRangeOffset = searchRangeOffset,
-        modifier = modifier.onGloballyPositioned {
-            viewport?.updateBlock(anchorKey, it.boundsInWindow(clipBounds = false))
-            // Use the unclipped bottom: seeing the top of a long answer is not seeing new output.
-            viewport?.updateOutputTail(anchorKey, it.localToWindow(androidx.compose.ui.geometry.Offset(0f, it.size.height.toFloat())).y)
-        },
+        modifier = measured,
         typography = markdownTypography(
             h1 = MaterialTheme.typography.headlineSmall.copy(lineHeight = 34.sp),
             h2 = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, lineHeight = 32.sp),
@@ -2646,6 +2734,75 @@ internal fun AssistantMarkdownBlock(
         ),
         dimens = markdownDimens(tableCellWidth = CHAT_TABLE_CELL_WIDTH, tableCellPadding = CHAT_TABLE_CELL_PADDING),
     )
+}
+
+// A busy Markdown frame can outlast the entire tween. Count at most one quarter of
+// the transition per frame so the reader still sees intermediate positions.
+internal fun liveFrameMillis(nanos: Long, scale: Float): Float =
+    if (scale <= 0f) STREAM_SIZE_ANIMATION_MS.toFloat()
+    else (nanos / 1_000_000f / scale).coerceIn(0f, STREAM_SIZE_ANIMATION_MS / 4f)
+
+private class ReplySize {
+    var shown by androidx.compose.runtime.mutableIntStateOf(-1)
+    var target = -1
+    var translate = false
+    var animation: kotlinx.coroutines.Job? = null
+}
+
+@Composable
+private fun liveReplySize(list: androidx.compose.foundation.lazy.LazyListState, live: LiveTurnHeight): Modifier {
+    val pinned = remember(list) {
+        androidx.compose.runtime.derivedStateOf {
+            list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0
+        }
+    }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val size = remember { ReplySize() }
+    return Modifier.clipToBounds().layout { measurable, constraints ->
+        val child = measurable.measure(constraints)
+        val target = child.height
+        if (target != size.target) {
+            // Once both heights cover the viewport there is no visible preceding
+            // turn to move. Measure the list once and move only this layer.
+            val viewport = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                list.layoutInfo.viewportSize.height
+            }
+            size.translate = viewport > 0 && size.shown >= viewport && target > size.shown
+            size.target = target
+            if (size.shown < 0) {
+                size.shown = target
+            } else if (size.animation?.isActive != true) {
+                size.animation = scope.launch {
+                    var start = size.shown
+                    var goal = size.target
+                    var last = androidx.compose.runtime.withFrameNanos { it }
+                    var elapsed = 0f
+                    while (elapsed < STREAM_SIZE_ANIMATION_MS) {
+                        val now = androidx.compose.runtime.withFrameNanos { it }
+                        // Retarget the running clock: restarting on each delta could starve
+                        // animation entirely when tokens arrive faster than layout.
+                        if (goal != size.target) {
+                            start = size.shown
+                            goal = size.target
+                            elapsed = 0f
+                        }
+                        val scale = coroutineContext[androidx.compose.ui.MotionDurationScale]?.scaleFactor ?: 1f
+                        elapsed += liveFrameMillis(now - last, scale)
+                        last = now
+                        val fraction = (elapsed / STREAM_SIZE_ANIMATION_MS).coerceAtMost(1f)
+                        size.shown = start + ((goal - start) * fraction).toInt()
+                    }
+                }
+            }
+        }
+        val translate = size.translate && pinned.value
+        val height = if (translate) target else size.shown
+        layout(child.width, height.coerceIn(constraints.minHeight, constraints.maxHeight)) {
+            val offset = if (translate) target - size.shown else 0
+            live.revealOffset = offset
+            child.placeRelativeWithLayer(0, offset)
+        }
+    }
 }
 
 private const val STREAM_RENDER_INTERVAL_MS = 64L
@@ -3628,7 +3785,7 @@ internal fun RunningStatusLine(msg: ChatMessage) {
     ) {
         com.hermes.client.ui.components.LoadingDots(
             size = 14.dp,
-            modifier = Modifier.padding(end = 8.dp, top = 2.dp),
+            modifier = Modifier.padding(end = 8.dp, top = 2.dp).graphicsLayer { },
             contentDescription = localized(language, "正在生成", "Generating"),
         )
         if (showText) Text(

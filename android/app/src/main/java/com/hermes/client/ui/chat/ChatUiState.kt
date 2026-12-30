@@ -706,6 +706,9 @@ private fun joinTurnParts(first: String, second: String): String = when {
     else -> first.trimEnd() + "\n\n" + second.trimStart()
 }
 
+private val markdownReferenceDefinition = Regex("(?m)^\\s*\\[[^]]+]:\\s*\\S+")
+private val markdownListMarker = Regex("^\\s*(?:[-+*]|\\d+[.)])\\s+")
+
 /**
  * Split an answer at completed blank-line boundaries while keeping fenced code as one block.
  * Streaming only mutates the final block; all earlier blocks retain both content and position, so
@@ -716,7 +719,7 @@ internal fun markdownRenderBlocks(text: String): List<String> {
     if (text.isBlank()) return emptyList()
     // Reference-style links/footnotes resolve document-wide; keep those answers in one parser so
     // a definition below a blank line still applies to prose above it.
-    if (Regex("(?m)^\\s*\\[[^]]+]:\\s*\\S+").containsMatchIn(text)) return listOf(text)
+    if (markdownReferenceDefinition.containsMatchIn(text)) return listOf(text)
     val blocks = mutableListOf<String>()
     val current = StringBuilder()
     var fence: String? = null
@@ -727,7 +730,7 @@ internal fun markdownRenderBlocks(text: String): List<String> {
         nextNonBlank[index] = following
         if (lines[index].isNotBlank()) following = lines[index]
     }
-    val listMarker = Regex("^\\s*(?:[-+*]|\\d+[.)])\\s+")
+    var firstLine = ""
     lines.forEachIndexed { index, line ->
         current.append(line)
         if (index < lines.lastIndex) current.append('\n')
@@ -738,17 +741,22 @@ internal fun markdownRenderBlocks(text: String): List<String> {
             else -> null
         }
         if (marker != null) fence = if (fence == marker) null else if (fence == null) marker else fence
-        val firstLine = current.toString().lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+        if (line.isNotBlank()) {
+            if (firstLine.isEmpty()) firstLine = line
+            return@forEachIndexed
+        }
+        if (fence != null || firstLine.isEmpty()) return@forEachIndexed
         val nextLine = nextNonBlank[index].orEmpty()
         val compositeContinues = when {
-            listMarker.containsMatchIn(firstLine) ->
-                listMarker.containsMatchIn(nextLine) || nextLine.startsWith(" ") || nextLine.startsWith("\t")
+            markdownListMarker.containsMatchIn(firstLine) ->
+                markdownListMarker.containsMatchIn(nextLine) || nextLine.startsWith(" ") || nextLine.startsWith("\t")
             firstLine.trimStart().startsWith(">") -> nextLine.trimStart().startsWith(">")
             else -> false
         }
-        if (line.isBlank() && fence == null && current.isNotBlank() && !compositeContinues) {
+        if (!compositeContinues) {
             blocks += current.toString().trimEnd()
             current.clear()
+            firstLine = ""
         }
     }
     if (current.isNotBlank()) blocks += current.toString().trimEnd()

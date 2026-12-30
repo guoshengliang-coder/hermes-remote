@@ -32,6 +32,230 @@ import java.util.concurrent.atomic.AtomicInteger
 class HistoryScrollTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun formattedAndAmbiguousTextKeepsTheMarkdownRenderer() {
+        assertTrue(literalChatLine("第 18 段，继续生成。"))
+        assertTrue(literalChatLine("Hello world"))
+        listOf(
+            "", "    code", "1. item", "- item", "> quote", "# Heading", "first\nsecond",
+            "**强调**", "[link](https://example.org)", "www.example.org", "a@b.org",
+            "&amp;", "a | b", "~~~", "末尾  ",
+        ).forEach { assertFalse(it, literalChatLine(it)) }
+    }
+
+    @Test fun liveLiteralParagraphMatchesHistoryWithoutParsingEveryPrefix() {
+        val viewport = ChatViewportController()
+        val value = androidx.compose.runtime.mutableStateOf("第 17 段，继续生成。")
+        val parses = AtomicInteger()
+        mockkConstructor(MarkdownParser::class)
+        every { anyConstructed<MarkdownParser>().buildMarkdownTreeFromString(any()) } answers {
+            if (firstArg<String>().startsWith("第 17")) parses.incrementAndGet()
+            callOriginal()
+        }
+        try {
+            compose.setContent {
+                HermesTheme(darkTheme = false) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalChatViewportController provides viewport) {
+                        androidx.compose.foundation.layout.Column {
+                            AssistantMarkdownBlock(value.value, "live", {})
+                            AssistantMarkdownBlock("第 18 段，继续生成。", "history", {}, settled = true)
+                            AssistantMarkdownBlock("第 19 段，继续生成。", "end", {}, settled = true)
+                        }
+                    }
+                }
+            }
+            compose.waitUntil(10000) { viewport.parsedOutputContent("history") != null && viewport.parsedOutputContent("live") != null }
+            val live = compose.onNodeWithText(value.value).fetchSemanticsNode().boundsInRoot
+            val history = compose.onNodeWithText("第 18 段，继续生成。").fetchSemanticsNode().boundsInRoot
+            compose.runOnIdle {
+                assertEquals(history.height, live.height, 1f)
+                assertEquals(history.left, live.left, 1f)
+                assertEquals(history.top - viewport.blockTop("history")!!, live.top - viewport.blockTop("live")!!, 1f)
+                assertEquals(viewport.blockTop("end")!! - viewport.blockTop("history")!!,
+                    viewport.blockTop("history")!! - viewport.blockTop("live")!!, 1f)
+                assertEquals("literal prefix should not start a Markdown parser", 0, parses.get())
+                value.value += " **重点**"
+            }
+            compose.waitForIdle()
+            compose.waitUntil(10000) { viewport.parsedOutputContent("live") == value.value }
+            compose.waitForIdle()
+            assertEquals(value.value, viewport.parsedOutputContent("live"))
+            compose.onNodeWithText("第 17 段，继续生成。 重点").assertExists()
+            assertTrue(parses.get() > 0)
+        } finally {
+            unmockkConstructor(MarkdownParser::class)
+        }
+    }
+
+    @Test fun inactiveSearchDoesNotRecomposeEveryParagraphWhenTailParses() {
+        val viewport = ChatViewportController()
+        val commits = AtomicInteger()
+        compose.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(LocalChatViewportController provides viewport) {
+                rememberSearchTextTarget()
+                androidx.compose.runtime.SideEffect { commits.incrementAndGet() }
+            }
+        }
+        val initial = compose.runOnIdle { commits.get() }
+        compose.runOnIdle { viewport.updateOutputParsedContent("tail", null) }
+        compose.runOnIdle { viewport.updateOutputParsedContent("tail", "ready") }
+        compose.runOnIdle { assertEquals(initial, commits.get()) }
+    }
+
+    @Test fun slowFramesCannotSkipTheEntireHeightTransition() {
+        assertEquals(30f, liveFrameMillis(170_000_000L, 1f), 0f)
+        assertEquals(16f, liveFrameMillis(16_000_000L, 1f), 0f)
+        assertEquals(8f, liveFrameMillis(16_000_000L, 2f), 0f)
+        assertEquals(120f, liveFrameMillis(16_000_000L, 0f), 0f)
+    }
+
+    @Test fun liveAppendKeepsReadingPosition() {
+        val list = LazyListState()
+        val viewport = ChatViewportController()
+        val prefix = (1..40).joinToString("\n\n") { "第 $it 段，测试正文。".repeat(6) }
+        val text = androidx.compose.runtime.mutableStateOf(prefix)
+        val streaming = androidx.compose.runtime.mutableStateOf(true)
+        lateinit var scope: kotlinx.coroutines.CoroutineScope
+        compose.setContent {
+            HermesTheme {
+                scope = rememberCoroutineScope()
+                val state = ChatUiState(historyLoaded = true, isGenerating = streaming.value, messages = listOf(
+                    ChatMessage("u", Role.USER, "问题"),
+                    ChatMessage("a", Role.ASSISTANT, text.value, isStreaming = streaming.value),
+                ))
+                ChatMessageList(state = state, sessionId = "live", listState = list, viewportController = viewport)
+            }
+        }
+        compose.waitUntil(10000) { viewport.parsedOutputContent("a:markdown:39") != null }
+        compose.waitForIdle()
+        val replyHeight = list.layoutInfo.visibleItemsInfo.first { it.index == 1 }.size
+        val viewportHeight = list.layoutInfo.viewportSize.height
+        compose.runOnIdle { scope.launch { list.scrollToItem(1, replyHeight - viewportHeight + 150) } }
+        compose.waitForIdle()
+        assertEquals(1, list.firstVisibleItemIndex)
+        fun top() = compose.onNodeWithTag("chat-block-a-26", useUnmergedTree = true)
+            .fetchSemanticsNode().positionInRoot.y
+        val before = top()
+        val prompt = checkNotNull(viewport.blockTop("u:turn"))
+        val reply = checkNotNull(viewport.blockTop("a:turn"))
+        fun checkPosition() {
+            assertEquals(before, top(), 1f)
+            assertEquals(prompt, checkNotNull(viewport.blockTop("u:turn")), 1f)
+            assertEquals(reply, checkNotNull(viewport.blockTop("a:turn")), 1f)
+        }
+        compose.mainClock.autoAdvance = false
+        try {
+            text.value += "\n\n新增段落"
+            compose.waitUntil(10000) {
+                compose.mainClock.advanceTimeByFrame()
+                checkPosition()
+                viewport.parsedOutputContent("a:markdown:40") != null
+            }
+            repeat(12) {
+                compose.mainClock.advanceTimeByFrame()
+                checkPosition()
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+
+        compose.runOnIdle { scope.launch { list.scrollToItem(1, 700) } }
+        compose.waitForIdle()
+        val node = compose.onNodeWithTag("chat-message-list")
+        node.performTouchInput { down(center); moveBy(Offset(0f, 90f), 32L) }
+        compose.waitForIdle()
+        val held = top()
+        compose.runOnIdle { text.value += "\n\n再加一段" }
+        compose.waitUntil(10000) { viewport.parsedOutputContent("a:markdown:41") != null }
+        compose.waitForIdle()
+        assertEquals(held, top(), 1f)
+        for (dy in listOf(70f, -100f, 30f)) {
+            val start = top()
+            node.performTouchInput { moveBy(Offset(0f, dy), 32L) }
+            compose.waitForIdle()
+            assertEquals(start + dy, top(), 1f)
+        }
+        node.performTouchInput { up() }
+        compose.runOnIdle { scope.launch { list.scrollToItem(0) } }
+        compose.waitForIdle()
+        val pinned = top()
+        compose.mainClock.autoAdvance = false
+        try {
+            node.performTouchInput { down(center) }
+            text.value += "\n\n回到底部"
+            compose.mainClock.advanceTimeBy(300)
+            assertNull(viewport.parsedOutputContent("a:markdown:42"))
+            assertEquals(pinned, top(), 1f)
+            node.performTouchInput { up() }
+            val frames = mutableListOf<Float>()
+            compose.waitUntil(10000) {
+                compose.mainClock.advanceTimeByFrame()
+                frames.add(top())
+                assertEquals(top(), viewport.blockTop("a:markdown:26")!!, 1f)
+                viewport.parsedOutputContent("a:markdown:42") != null
+            }
+            repeat(12) {
+                compose.mainClock.advanceTimeByFrame()
+                frames.add(top())
+                assertEquals(top(), viewport.blockTop("a:markdown:26")!!, 1f)
+            }
+            assertTrue("expected a smooth rise: $frames", frames.any { it < pinned && it > frames.last() })
+            assertTrue(frames.zipWithNext().all { (a, b) -> b <= a + 1f })
+            assertEquals(0, list.firstVisibleItemIndex)
+            assertEquals(0, list.firstVisibleItemScrollOffset)
+
+            // Interrupt another reveal after the first visible step. The unshown
+            // part of the paragraph must not count as a gesture or be applied twice.
+            val initial = top()
+            text.value += "\n\n滑动打断"
+            compose.waitUntil(10000) {
+                compose.mainClock.advanceTimeByFrame()
+                top() < initial
+            }
+            val during = top()
+            val delta = compose.runOnIdle { list.dispatchRawDelta(90f) }
+            assertEquals(90f, delta, 1f)
+            repeat(12) {
+                compose.mainClock.advanceTimeByFrame()
+                assertEquals(during + delta, top(), 1f)
+            }
+            compose.runOnIdle { scope.launch { list.scrollToItem(0) } }
+            compose.mainClock.advanceTimeBy(160)
+            val beforeCompletion = top()
+            node.performTouchInput { down(center) }
+            text.value += "\n\n最后一段"
+            streaming.value = false
+            compose.mainClock.advanceTimeBy(300)
+            assertNull(viewport.parsedOutputContent("a:markdown:44"))
+            assertEquals(beforeCompletion, top(), 1f)
+            node.performTouchInput { up() }
+            compose.waitUntil(10000) {
+                compose.mainClock.advanceTimeByFrame()
+                viewport.parsedOutputContent("a:markdown:44") != null
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun completionKeepsBaselineUntilRetainedMarkdownIsReplaced() {
+        val viewport = ChatViewportController()
+        val list = mockk<LazyListState>(relaxed = true)
+        every { list.firstVisibleItemIndex } returns 1
+        val turn = LiveTurnHeight()
+        turn.placed(list, 400, keepTracking = true, skip = false)
+        viewport.updateOutputParsedContent("a:markdown:0", "old", retained = true)
+        turn.placed(list, 400, viewport.waitingForFinalLayout("a:markdown:"), skip = false)
+        assertTrue(turn.tracking)
+        viewport.updateOutputParsedContent("a:markdown:0", "final")
+        turn.placed(list, 520, viewport.waitingForFinalLayout("a:markdown:"), skip = false)
+        assertEquals(120, turn.placementOffset)
+        verify(exactly = 0) { list.dispatchRawDelta(any()) }
+        turn.commit(list)
+        turn.commit(list)
+        verify(exactly = 1) { list.dispatchRawDelta(120f) }
+        assertFalse(turn.tracking)
+    }
+
     @Test fun reachingBottomDiscardsLateHeightCorrection() {
         val list = mockk<LazyListState>(relaxed = true)
         every { list.isScrollInProgress } returns true
