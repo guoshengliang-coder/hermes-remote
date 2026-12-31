@@ -70,9 +70,16 @@ if ! (
   python3 "$ROOT/scripts/lib/android_release_error.py" configuration gradle_configuration_check_failed
   exit 1
 fi
+if ! (
+  cd "$ANDROID_DIR"
+  ./gradlew :app:verifyPushConfiguration --no-configuration-cache --console=plain > /dev/null 2>&1
+); then
+  python3 "$ROOT/scripts/lib/android_release_error.py" push gradle_configuration_check_failed
+  exit 1
+fi
 (
   cd "$ANDROID_DIR"
-  ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:verifyMissionGoConfiguration --console=plain
+  ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:verifyMissionGoConfiguration :app:verifyPushConfiguration --no-configuration-cache --console=plain
 )
 # Assigned only after both the Gradle check AND the artifact-level check below pass.
 
@@ -114,6 +121,7 @@ fi
 # artifact. Passing either credential on argv would expose it through the process list.
 BUILD_CONFIG="$ANDROID_DIR/app/build/generated/source/buildConfig/debug/com/hermes/client/BuildConfig.java"
 python3 "$ROOT/scripts/lib/apk_feedback.py" "$ARTIFACT" "$BUILD_CONFIG"
+python3 "$ROOT/scripts/lib/apk_push.py" "$ARTIFACT" "$BUILD_CONFIG" "${AAPT%/aapt}/dexdump"
 MISSIONGO_CONFIGURED=true
 
 if command -v shasum >/dev/null 2>&1; then
@@ -151,7 +159,7 @@ directory = os.path.dirname(os.path.abspath(target))
 fd, temporary = tempfile.mkstemp(dir=directory, prefix='.apk-release-', text=True)
 try:
     with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-        json.dump({'gate':'APK_RELEASE_OK','versionName':name,'versionCode':int(code),'artifact':artifact,'sizeBytes':int(size),'certificateSha256':cert,'sha256':sha,'minSdk':int(min_sdk),'missionGoConfigured':missiongo_configured == 'true'}, stream)
+        json.dump({'gate':'APK_RELEASE_OK','versionName':name,'versionCode':int(code),'artifact':artifact,'sizeBytes':int(size),'certificateSha256':cert,'sha256':sha,'minSdk':int(min_sdk),'fcmConfigured':True,'missionGoConfigured':missiongo_configured == 'true'}, stream)
         stream.write('\n')
     os.replace(temporary, target)
 finally:

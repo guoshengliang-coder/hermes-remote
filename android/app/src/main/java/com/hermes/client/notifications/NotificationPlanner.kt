@@ -1,5 +1,6 @@
 package com.hermes.client.notifications
 
+import com.hermes.client.data.progress.SessionRunPhase
 import com.hermes.client.data.progress.SessionRuntime
 import com.hermes.client.data.progress.SessionRuntimeKey
 import com.hermes.client.domain.Role
@@ -29,7 +30,8 @@ fun SessionRuntime.toNotificationInput(
     key = key,
     liveSessionId = liveHandle,
     title = title,
-    phase = phase,
+    phase = if (phase == SessionRunPhase.IDLE && chat.remoteRunning)
+        SessionRunPhase.THINKING else phase,
     toolName = toolName,
     todoDone = todoDone,
     todoTotal = todoTotal,

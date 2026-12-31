@@ -3,6 +3,8 @@ package com.hermes.client.data.progress
 import com.hermes.client.data.network.ConnectionState
 import com.hermes.client.data.network.GatewayRpcException
 import com.hermes.client.data.network.LifecycleEventDto
+import com.hermes.client.data.repository.SeenTurn
+import com.hermes.client.data.repository.lifecycleCursorPreferenceName
 import com.hermes.client.data.network.RELAY_RESPONSE_TOO_LARGE_CODE
 import com.hermes.client.data.network.ServerEvent
 import com.hermes.client.data.network.ServerRequests
@@ -63,6 +65,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineStart
 import java.util.concurrent.ConcurrentHashMap
 
@@ -248,6 +252,7 @@ class SessionRuntimeStore(
      * chases a rescheduling timer; production turns it on (AppModule).
      */
     private val watchdogEnabled: Boolean = false,
+    private val sendReadReceipt: (suspend (String) -> Unit)? = null,
 ) {
     internal fun launchSessionCreation(
         context: kotlin.coroutines.CoroutineContext,
@@ -383,12 +388,87 @@ class SessionRuntimeStore(
     private class ProjectRead(val result: kotlinx.coroutines.Deferred<Map<String, Boolean>>, var observers: Int = 0)
     private val projectReads = mutableMapOf<RunScope, ProjectRead>()
 
+    // Keep read-only cross-surface hints separate from chat ownership. A stopped list or
+    // backgrounded chat cannot confirm progress again, so its last observation has a short lease.
+    internal val notificationHints = MutableStateFlow<Map<SessionRuntimeKey, ListRunHint>>(emptyMap())
+    private val notificationExpiry = ConcurrentHashMap<SessionRuntimeKey, Job>()
+
+    @Synchronized
+    private fun rememberProgress(key: SessionRuntimeKey, hint: ListRunHint) {
+        notificationExpiry.remove(key)?.cancel()
+        if (!hint.running) {
+            notificationHints.update { it - key }
+            return
+        }
+        notificationHints.update { it + (key to hint) }
+        val timer = appScope.launch(start = CoroutineStart.LAZY) {
+            delay(WATCHDOG_TICK_MS + 15_000L)
+            synchronized(this@SessionRuntimeStore) {
+                if (notificationExpiry[key] === coroutineContext[Job]) notificationHints.update { it - key }
+            }
+        }
+        notificationExpiry.put(key, timer)?.cancel()
+        timer.invokeOnCompletion { notificationExpiry.remove(key, timer) }
+        timer.start()
+    }
+
     private val hintExpiry = ConcurrentHashMap<SessionRuntimeKey, Job>()
     private val visible = ConcurrentHashMap.newKeySet<SessionRuntimeKey>()
     private val _visibleSessions = MutableStateFlow<Set<SessionRuntimeKey>>(emptySet())
     /** Sessions whose chat screen is currently composed (regardless of app foreground state). */
     val visibleSessions: StateFlow<Set<SessionRuntimeKey>> = _visibleSessions.asStateFlow()
-    private val readPersistenceQueue = Channel<Pair<String, Boolean>>(Channel.UNLIMITED)
+    private data class ReadChange(
+        val token: String,
+        val unread: Boolean,
+        val seen: SeenTurn? = null,
+        val enrichOnly: Boolean = false,
+    )
+    private val readPersistenceQueue = Channel<ReadChange>(Channel.UNLIMITED)
+    private val seenTurns = ConcurrentHashMap<String, SeenTurn>()
+    private data class ObservedEnd(val occurred: Long, val event: String, val localTerminal: Long)
+    private val observedEnds = ConcurrentHashMap<String, ObservedEnd>()
+    private val receiptLoad = Mutex()
+    private var receiptsReady = false
+
+    suspend fun prepareLifecycleSync() = receiptLoad.withLock {
+        if (!receiptsReady) {
+            readStore?.seenTurns()?.forEach { (id, saved) ->
+                seenTurns.compute(id) { _, current ->
+                    when {
+                        current == null -> saved
+                        current.eventId.isEmpty() -> saved.copy(viewedAt = current.viewedAt)
+                        else -> current
+                    }
+                }
+            }
+            receiptsReady = true
+        }
+    }
+
+    private val reported = ConcurrentHashMap<String, String>()
+
+    // The inbox read endpoint belongs to the signed-in installation. Network failure must
+    // neither block the local write queue nor turn an already seen result into a new alert.
+    private fun reportSeen(token: String, id: String, eventId: String) {
+        val send = sendReadReceipt ?: return
+        if (reported.put(id, eventId) == eventId) return
+        appScope.launch {
+            try {
+                if (id == receiptId(token)) send(eventId) else reported.remove(id, eventId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                reported.remove(id, eventId)
+                DebugLog.log("lifecycle", "read acknowledgement failed: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun receiptId(token: String): String {
+        val scope = accountSessions?.lifecycleCursorScope() ?: "legacy"
+        return lifecycleCursorPreferenceName(scope) + "/" + token
+    }
+
     /** Read marks queued for disk but not written yet: token to unread. See [overlayPendingReadMarks]. */
     private val pendingReadMarks = ConcurrentHashMap<String, Boolean>()
     @Volatile private var lastActiveKey: SessionRuntimeKey? = null
@@ -414,6 +494,8 @@ class SessionRuntimeStore(
      * Until the disk snapshot has been applied, every key a live event or a read-mark has already
      * touched is remembered here, so the restore never overwrites fresher truth (HG-31).
      */
+    private val _restoreComplete = MutableStateFlow(phaseStore == null)
+    val restoreComplete = _restoreComplete.asStateFlow()
     @Volatile private var seeded = false
     private val touchedBeforeSeed = ConcurrentHashMap.newKeySet<SessionRuntimeKey>()
     private val _restoredKeys = MutableStateFlow<Set<SessionRuntimeKey>>(emptySet())
@@ -430,7 +512,10 @@ class SessionRuntimeStore(
             var login = manager.session.value?.modelSyncGeneration
             appScope.launch(start = CoroutineStart.LAZY) {
                 manager.session.map { it?.modelSyncGeneration }.distinctUntilChanged().collect {
-                    if (it != login) invalidateVisibleChecks()
+                    if (it != login) {
+                        notificationHints.value = emptyMap()
+                        invalidateVisibleChecks()
+                    }
                     login = it
                 }
             }
@@ -446,8 +531,19 @@ class SessionRuntimeStore(
             // Serialize disk mutations. Launching one coroutine per mark can let a slower older
             // markUnread finish after markRead and resurrect a badge the user already cleared.
             appScope.launch {
-                for ((token, unread) in readPersistenceQueue) {
-                    if (unread) store.markUnread(token) else store.markRead(token)
+                for ((token, unread, seen, enrichOnly) in readPersistenceQueue) {
+                    if (enrichOnly) {
+                        store.enrichReceipt(requireNotNull(seen))
+                        continue
+                    }
+                    when {
+                        unread -> store.markUnread(token)
+                        seen != null -> {
+                            store.markSeen(token, seen)
+                            if (seen.eventId.isNotEmpty()) reportSeen(token, seen.id, seen.eventId)
+                        }
+                        else -> store.markRead(token)
+                    }
                     // Only if no newer mark for the token was queued meanwhile.
                     pendingReadMarks.remove(token, unread)
                 }
@@ -676,7 +772,7 @@ class SessionRuntimeStore(
         val records = store.read()
         val route = accountSessions?.transportRoutingContext()?.deviceId
         val now = clock()
-        val skipped = touchedBeforeSeed.toSet()
+        val skipped = touchedBeforeSeed
         // The unread marker and a terminal verdict are two halves of one fact (HG-31): the marker
         // is the "not yet seen" flag, the verdict is the line that explains it. A verdict that
         // survives without its marker is one the user has already read — `markRead` clears the
@@ -695,14 +791,17 @@ class SessionRuntimeStore(
             val key = restoredKey(record)
             // A live event that beat the disk read is fresher truth; never overwrite it.
             if (key in skipped) return@forEach
-            updateRuntime(key, cause = "restore") { it.withRestored(record) }
+            // Suppress before publishing the runtime, including during a multi-record restore.
+            _restoredKeys.update { it + key }
+            if (key in skipped) {
+                _restoredKeys.update { it - key }
+                return@forEach
+            }
+            updateRuntime(key, cause = "restore") { if (key in skipped) it else it.withRestored(record) }
             restored++
         }
-        _restoredKeys.value = records.mapNotNull { record ->
-            val key = restoredKey(record)
-            key.takeIf { it !in skipped && _runtimes.value.containsKey(it) }
-        }.toSet()
         seeded = true
+        _restoreComplete.value = true
         DebugLog.log("phase", "restored $restored runtime(s) from disk (skipped ${skipped.size} already live)")
         if (retired > 0) {
             DebugLog.log("phase", "retired $retired restored verdict(s) whose unread marker was already cleared")
@@ -932,8 +1031,10 @@ class SessionRuntimeStore(
                                 for ((id, running) in flags) {
                                     val key = SessionRuntimeKey(scope.profile, id, scope.device)
                                     val previous = before[key]
+                                    val hint = ListRunHint(running, previous?.lastTerminalAt ?: 0L, previous?.occurredAt ?: 0L)
+                                    if (previous?.phase?.isActive != true) rememberProgress(key, hint)
                                     if (previous?.phase?.isActive == true || (!running && previous?.chat?.remoteRunning != true)) continue
-                                    hints[key] = ListRunHint(running, previous?.lastTerminalAt ?: 0L, previous?.occurredAt ?: 0L)
+                                    hints[key] = hint
                                 }
                                 publish(hints.toMap())
                                 delay(WATCHDOG_TICK_MS)
@@ -985,6 +1086,7 @@ class SessionRuntimeStore(
                 else map + (key to r.copy(chat = r.chat.copy(remoteRunning = running)))
             }
             if (!current()) return@launch
+            rememberProgress(key, ListRunHint(running, before.lastTerminalAt, before.occurredAt))
             if (!running && before.chat.remoteRunning) requestReuseReconcile(key)
             if (running) expireRemoteHint(key)
         }
@@ -1061,6 +1163,7 @@ class SessionRuntimeStore(
         val running = access.running ?: return
         if (running) observedTerminalFence.remove(key)
         else if (_runtimes.value[key]?.phase?.isActive == true) observedTerminalFence.add(key)
+        val completing = !running && _runtimes.value[key]?.phase?.isActive == true
         updateRuntime(key, cause = cause) { runtime ->
             val wasActive = runtime.phase.isActive
             val nextPhase = if (running) {
@@ -1090,6 +1193,9 @@ class SessionRuntimeStore(
                 lastTerminalAt = if (!running && wasActive) now else runtime.lastTerminalAt,
                 occurredAt = if (running != wasActive) now else runtime.occurredAt,
             )
+        }
+        if (completing) {
+            if (isWatched(key)) markRead(key) else markUnread(key)
         }
     }
 
@@ -1410,6 +1516,7 @@ class SessionRuntimeStore(
                 occurredAt = now,
             )
         }
+        if (!isWatched(key)) markUnread(key)
     }
 
     private fun isWatched(key: SessionRuntimeKey): Boolean = appInForeground && key in visible
@@ -1555,6 +1662,20 @@ class SessionRuntimeStore(
         if (key in _restoredKeys.value) _restoredKeys.update { it - key }
         if (aliases.isNotEmpty()) _restoredKeys.update { it - aliases }
         val token = SessionReadStore.token(key.profile, key.sessionId, key.deviceId)
+        val current = _runtimes.value[key]
+        val receipt = if (current?.phase?.isActive != true && current?.chat?.remoteRunning != true &&
+            ((current?.lastTerminalAt ?: 0L) > 0L || token in _unreadTokens.value)
+        ) {
+            val id = receiptId(token)
+            val end = observedEnds[id]
+            val previous = seenTurns[id]
+            // Reopening stale cached content is not evidence of a later completed turn.
+            val viewedAt = if (previous != null && current != null &&
+                current.lastTerminalAt <= previous.viewedAt && token !in _unreadTokens.value
+            ) previous.viewedAt else System.currentTimeMillis()
+            SeenTurn(id, viewedAt, end?.occurred ?: previous?.connectorAt ?: 0L,
+                end?.event ?: previous?.eventId.orEmpty()).also { seenTurns[id] = it }
+        } else null
         val wasUnread = token in _unreadTokens.value
         if (wasUnread || aliases.isNotEmpty()) {
             DebugLog.log("lifecycle") { "read cleared s=${key.sessionId} unread=$wasUnread verdicts=${aliases.size}" }
@@ -1571,7 +1692,7 @@ class SessionRuntimeStore(
             }
             if (changed) next else map
         }
-        if (readStore != null) readPersistenceQueue.trySend(token to false)
+        if (readStore != null) readPersistenceQueue.trySend(ReadChange(token, false, receipt))
     }
 
     /**
@@ -1600,7 +1721,7 @@ class SessionRuntimeStore(
         _unreadTokens.update { it + token }
         if (readStore != null) {
             pendingReadMarks[token] = true
-            readPersistenceQueue.trySend(token to true)
+            readPersistenceQueue.trySend(ReadChange(token, true))
         }
     }
 
@@ -1887,6 +2008,7 @@ class SessionRuntimeStore(
         clearPendingAttachments: Boolean = true,
     ) {
         observedTerminalFence.remove(key)
+        unlinkPreviousEnd(key)
         historyReconcileJobs.remove(key)?.cancel()
         lastActiveKey = key
         updateRuntime(key, cause = "prompt") { runtime ->
@@ -1983,6 +2105,7 @@ class SessionRuntimeStore(
                 occurredAt = System.currentTimeMillis(),
             )
         }
+        if (!isWatched(key)) markUnread(key)
     }
 
     fun finishLocal(key: SessionRuntimeKey) {
@@ -2026,11 +2149,42 @@ class SessionRuntimeStore(
         }
     }
 
+    // The previous Mac end cannot identify a new socket turn, even within the same millisecond.
+    private fun unlinkPreviousEnd(key: SessionRuntimeKey) {
+        if (observedEnds.isEmpty()) return
+        val id = receiptId(SessionReadStore.token(key.profile, key.sessionId, key.deviceId))
+        observedEnds.computeIfPresent(id) { _, end -> end.copy(localTerminal = -1L) }
+    }
+
     /** Fold sanitized Relay observations into the same state read by session/chat/activity UIs. */
     fun applyObservedLifecycle(event: LifecycleEventDto) {
         val key = observedLifecycleKey(event)
         val now = System.currentTimeMillis()
         val occurred = parseOccurredAt(event.occurredAt) ?: now
+        val token = SessionReadStore.token(key.profile, key.sessionId, key.deviceId)
+        val id = receiptId(token)
+        val end = observedEnds[id]
+        val receipt = seenTurns[id]
+        val seen = receipt?.covers(
+            event.eventId, occurred, parseOccurredAt(event.relayReceivedAt), waiting = event.event == "run.waiting",
+        ) == true
+        if (seen || end?.event == event.eventId) {
+            if (seen && event.event in setOf("run.completed", "run.interrupted", "run.unknown")) {
+                // The first inbox copy of a socket-only result identifies that completed
+                // turn. Enrich its receipt without moving the viewing time or clearing a new turn.
+                if (occurred > receipt.connectorAt && occurred > (end?.occurred ?: 0L)) {
+                    val enriched = receipt.copy(connectorAt = occurred, eventId = event.eventId)
+                    if (seenTurns.replace(id, receipt, enriched)) {
+                        val local = _runtimes.value[key]?.lastTerminalAt?.takeIf { it <= receipt.viewedAt } ?: 0L
+                        observedEnds[id] = ObservedEnd(occurred, event.eventId, local)
+                        if (readStore != null) readPersistenceQueue.trySend(ReadChange(token, false, enriched, true))
+                    }
+                }
+                reportSeen(token, id, event.eventId)
+            }
+            DebugLog.log("lifecycle") { "seen event ignored s=${key.sessionId}" }
+            return
+        }
         val previousLifecycleAt = lastLifecycleOccurred[key]
         // Inbox delivery can reorder runs. A terminal from the previous turn must not end the
         // newer one, nor may an old start remove the terminal fence.
@@ -2067,15 +2221,23 @@ class SessionRuntimeStore(
         // the Connector stamp is the Mac's clock. A failed/interrupted runtime is NOT deduped for
         // run.completed — the observer confirming the run actually finished must win there.
         val current = _runtimes.value[key]
-        val recentTerminal = current != null && !current.phase.isActive && current.lastTerminalAt > 0L &&
+        // Short turns can complete between two observer polls, with no run.started.
+        // A distinct, newer Connector terminal is positive evidence for another turn.
+        val distinctEnd = end != null && end.event != event.eventId && occurred > end.occurred &&
+            current?.lastTerminalAt == end.localTerminal
+        val recentTerminal = !distinctEnd && current != null && !current.phase.isActive && current.lastTerminalAt > 0L &&
             now - current.lastTerminalAt <= TERMINAL_REPLAY_WINDOW_MS
         val replay = when (event.event) {
             "run.completed" -> recentTerminal &&
-                (current!!.phase == SessionRunPhase.IDLE || current.phase == SessionRunPhase.COMPLETED_UNREAD)
+                (current.phase == SessionRunPhase.IDLE || current.phase == SessionRunPhase.COMPLETED_UNREAD)
             "run.interrupted", "run.unknown" -> recentTerminal
             else -> false
         }
+        if (event.event in setOf("run.completed", "run.interrupted", "run.unknown")) {
+            observedEnds[id] = ObservedEnd(occurred, event.eventId, if (replay) current!!.lastTerminalAt else now)
+        }
         if (replay) {
+            if (current?.phase == SessionRunPhase.IDLE && seenTurns.containsKey(id)) markRead(key)
             DebugLog.log("lifecycle") { "replay ignored s=${key.sessionId} event=${event.eventId}" }
             title?.let { setTitle(key, it) }
             return
@@ -2151,7 +2313,7 @@ class SessionRuntimeStore(
                     )
                 }
             }
-            "run.interrupted", "run.unknown" -> if (!isWatched(key)) markUnread(key)
+            "run.interrupted", "run.unknown" -> if (isWatched(key)) markRead(key) else markUnread(key)
         }
     }
 
@@ -2206,6 +2368,9 @@ class SessionRuntimeStore(
                 next.copy(chat = next.chat.copy(remoteRunning = false)) else next)
         }
         val after = _runtimes.value[key]
+        if (after?.phase != SessionRunPhase.IDLE && key in notificationHints.value) {
+            notificationHints.update { it - key }
+        }
         if (after?.phase?.isActive == true) scheduleWatchdog()
         if (DebugLog.isEnabled() && after != null) logTransition(key, before, after, cause)
     }
@@ -2364,7 +2529,10 @@ class SessionRuntimeStore(
             }
             return
         }
-        if (event.type == "message.start") lastActiveKey = key
+        if (event.type == "message.start") {
+            unlinkPreviousEnd(key)
+            lastActiveKey = key
+        }
         // Whether a turn was in flight when this event arrived. Read BEFORE the fold, because the
         // fold is what retires the phase, and the unread decision below depends on which of the two
         // things `session.info{running:false}` is saying — see [saysATurnJustFinished].
@@ -2495,7 +2663,7 @@ class SessionRuntimeStore(
             // approval continues, an interrupt ends the run. Ask rather than guess.
             appScope.launch { probe(key, force = true) }
         }
-        if (saysATurnJustFinished(event, wasRunning)) {
+        if (saysATurnJustFinished(event, wasRunning) || event.type == "error") {
             if (isWatched(key)) markRead(key) else markUnread(key)
             if (event.type == "message.complete" && mediaRepository != null) {
                 // The final WebSocket event may already contain @image or Markdown image output.

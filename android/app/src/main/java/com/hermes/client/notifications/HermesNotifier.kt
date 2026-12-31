@@ -119,15 +119,19 @@ class HermesNotifier(
             .build()
     }
 
-    fun post(spec: NotificationSpec) {
+    fun post(spec: NotificationSpec): Boolean {
         if (!mgr.areNotificationsEnabled()) {
             com.hermes.client.data.diagnostics.DebugLog.log("notif", "dropped ${spec.kind ?: "update"} id=${spec.id}: notifications disabled")
-            return
+            return false
         }
         val n = if (Build.VERSION.SDK_INT >= 36 && spec.ongoing && spec.progress != null) {
-            Api36ProgressBuilder.build(context, spec, openIntent(spec.route, spec.id), deleteIntent(spec), publicVersion(spec), sortKeyFor(spec.kind!!))
+            runCatching {
+                Api36ProgressBuilder.build(context, spec, openIntent(spec.route, spec.id),
+                    deleteIntent(spec), publicVersion(spec), sortKeyFor(spec.kind!!))
+            }.getOrElse { buildCompat(spec) }
         } else buildCompat(spec)
         mgr.notify(spec.id, n)
+        return true
     }
 
     fun cancel(id: Int) = mgr.cancel(id)
@@ -157,23 +161,19 @@ class HermesNotifier(
 
     fun cancelSummary() = mgr.cancel(Notif.SUMMARY_NOTIFICATION_ID)
 
-    /**
-     * Remove the session cards a previous process left behind (used once at process start), but
-     * keep the ones that are asking the user for something.
-     *
-     * This used to cancel every card in the group, because run state was memory-only and a card
-     * left by a dead process could never be updated again. An ongoing "running" card is indeed
-     * stale on sight and still goes. A 「需要你处理」 card is different: it does not need updating,
-     * it needs to be tappable, and [com.hermes.client.notifications.NotificationActionReceiver]
-     * answers it entirely from its intent extras with no memory state at all. Cancelling it threw
-     * away the one way left to approve something after the app was swiped away (HG-31). A
-     * force-stop still clears it, which degrades to the old behaviour rather than below it.
-     */
-    fun cancelSessionCards() {
-        mgr.activeNotifications
-            .filter { it.notification.group == Notif.GROUP_SESSIONS }
-            .filterNot { it.notification.channelId == Notif.CHANNEL_ATTENTION }
-            .forEach { mgr.cancel(it.id) }
+    /** Retain actionable cards and unread results. A progress snapshot needs live confirmation. */
+    fun retainSessionResults(): Set<Int> {
+        val retained = mutableSetOf<Int>()
+        mgr.activeNotifications.filter { it.notification.group == Notif.GROUP_SESSIONS }.forEach {
+            when {
+                it.notification.channelId == Notif.CHANNEL_ATTENTION -> Unit
+                it.id != Notif.SUMMARY_NOTIFICATION_ID &&
+                    it.notification.channelId in setOf(Notif.CHANNEL_COMPLETED, Notif.CHANNEL_FAILURES) ->
+                    retained.add(it.id)
+                else -> mgr.cancel(it.id)
+            }
+        }
+        return retained
     }
 
     private fun buildCompat(spec: NotificationSpec): Notification {

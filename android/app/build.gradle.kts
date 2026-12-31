@@ -56,6 +56,12 @@ val fcmAppId = fcmSetting("hermes.fcm.appId", "HERMES_FCM_APP_ID")
 val fcmProjectId = fcmSetting("hermes.fcm.projectId", "HERMES_FCM_PROJECT_ID")
 val fcmSenderId = fcmSetting("hermes.fcm.senderId", "HERMES_FCM_SENDER_ID")
 
+tasks.register("verifyPushConfiguration") {
+    group = "verification"
+    inputs.property("configured", listOf(fcmApiKey, fcmAppId, fcmProjectId, fcmSenderId).all { it.isNotBlank() })
+    doLast { check(inputs.properties["configured"] == true) { "Firebase configuration missing" } }
+}
+
 tasks.register("verifyMissionGoConfiguration") {
     group = "verification"
     description = "Fails unless both MissionGo values used by this build are configured."

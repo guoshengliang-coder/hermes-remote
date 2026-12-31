@@ -333,6 +333,7 @@ object AppModule {
         profiles: com.hermes.client.data.repository.ProfileManager,
         readStore: com.hermes.client.data.repository.SessionReadStore,
         phaseStore: com.hermes.client.data.repository.SessionPhaseStore,
+        lifecycleSource: javax.inject.Provider<com.hermes.client.data.network.RelayLifecycleEventsSource>,
         sessions: SessionRepository,
         media: com.hermes.client.data.repository.ChatMediaRepository,
         accountSessions: AccountSessionManager,
@@ -347,6 +348,7 @@ object AppModule {
             media,
             accountSessions = accountSessions,
             watchdogEnabled = true,
+            sendReadReceipt = { eventId -> lifecycleSource.get().markRead(listOf(eventId)) },
         )
 
     @Provides

@@ -39,6 +39,8 @@ def build(gate, description, base_url, commit, published_at):
         raise ValueError("release gate did not succeed")
     if gate.get("missionGoConfigured") is not True:
         raise ValueError("release gate did not verify MissionGo configuration")
+    if gate.get("fcmConfigured") is not True:
+        raise ValueError("HR-RELEASE-010 Android 推送配置校验未通过，请重新构建。 Firebase configuration unverified. Rebuild and retry.")
     if (
         set(description) != {"channel", "releaseNotes"}
         or description.get("channel") != "internal"

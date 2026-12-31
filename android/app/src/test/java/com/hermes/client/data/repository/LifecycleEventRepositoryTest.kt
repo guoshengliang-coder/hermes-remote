@@ -11,6 +11,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LifecycleEventRepositoryTest {
+    @Test fun readReceiptDoesNotResurfaceButStillAdvancesCursor() = runTest {
+        val batch = page(event("start", "run.started"), event("e1", "run.completed"), sequence = 2)
+        val source = QueueSource(mutableListOf(batch.copy(events = batch.events.map {
+            if (it.sequence == 2L) it.copy(readAt = it.receivedAt) else it
+        })))
+        val repo = LifecycleEventRepository(source, FakeCursor(mutableListOf()))
+        assertEquals(2L, repo.sync { error("read event delivered") }.cursor)
+    }
+
     @Test
     fun `consume happens before delivery ack and cursor commit`() = runTest {
         val operations = mutableListOf<String>()

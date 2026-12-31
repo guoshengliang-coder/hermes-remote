@@ -1544,3 +1544,10 @@ Gateway, timeout, wrong acknowledgement and changed revision. Verify HR-SESS-032
 refresh and no stale success. Archive and restore a pinned chat, verify no local resurrection.
 Force a concurrent restore before the follow-up clear and check for a refusal. Delete a pinned
 chat and verify no subsequent PATCH. Check light/dark, large fonts and screen-reader labels.
+
+### Notification replay, lock screen and Firebase release checks
+
+- On a Google Play services phone, verify an authorized distribution build shows 已启用 after sign-in and notification consent. Follow DEVICE_TESTING.md §3b-2. With the socket idle and the phone locked, complete a remote run and confirm a push wake and a single result. Repeat without Google services using the periodic fallback. Record arrival delays separately.
+- Start a local task, leave chat, then lock the phone. Check the silent ongoing card and redacted public version. Check a list-only remote run on another device. Remove confirmation and verify its temporary hint expires. Respect disabled channels, permission denial and lock-screen privacy.
+- On HONOR/Huawei and a standard Android launcher check waiting → reply → completed, two simultaneous sessions, list pagination, failure and read. Expect one count per reachable unread or actionable session, no progress counts, and read clears the result. Check cold restart with an unread card and with a dismissed card.
+- Read a result before inbox catch-up, restart the app, then deliver the same event and an older start/end batch hours later. Neither should alert again or stop a newer run. Confirm a genuine next turn and a different Mac still notify. Record only redacted timing and event types.

@@ -285,12 +285,12 @@ test('release secrets stay scoped to the steps that consume them', async () => {
   const jobLevelEnv = lines.filter(line => /^ {4}env:\s*$/.test(line));
   assert.deepEqual(jobLevelEnv, [], 'release secrets must not be exposed to every step through job-level env');
   const presenceFlags = lines.filter(line => line.includes('secrets.') && line.includes('HAS_'));
-  assert.equal(presenceFlags.length, 5);
+  assert.equal(presenceFlags.length, 9);
   for (const line of presenceFlags) assert.match(line, /^ {10}HAS_\w+: \$\{\{ secrets\.\w+ != '' \}\}$/, 'preflight receives only boolean presence flags');
   const secrets = lines.filter(line => line.includes('secrets.') && !line.includes('HAS_'));
-  // Five release secrets on the two steps that consume them, plus the configuration-cache key on
+  // Nine release secrets on the two steps that consume them, plus the configuration-cache key on
   // the setup-gradle step. Each is a single step-scoped line; none is job-level env.
-  assert.equal(secrets.length, 6);
+  assert.equal(secrets.length, 10);
   for (const line of secrets) assert.match(line, /^ {10}[\w-]+: \$\{\{ secrets\.\w+ \}\}$/, `unexpected secret usage: ${line}`);
   const cacheKey = secrets.filter(line => line.includes('GRADLE_ENCRYPTION_KEY'));
   assert.equal(cacheKey.length, 1);
@@ -305,6 +305,8 @@ test('release secrets stay scoped to the steps that consume them', async () => {
   const signing = release.indexOf('Build signed APK and erase signing key');
   const deployment = release.indexOf('Publish APK and erase deployment key');
   assert.ok(signing >= 0 && deployment > signing, 'signing and deployment must be separate ordered steps');
+  assert.equal(release.slice(signing, deployment).match(/secrets\.HERMES_FCM_/g)?.length, 4);
+  assert.equal(release.slice(deployment).includes("HERMES_FCM_"), false);
   assert.equal(release.slice(signing, deployment).includes('RELEASE_SSH_PRIVATE_KEY'), false, 'SSH key must not exist while Gradle/build scripts run');
   // The MissionGo endpoint and token are read by Gradle, so they belong to the build step and have
   // no business in the deployment shell that follows it.

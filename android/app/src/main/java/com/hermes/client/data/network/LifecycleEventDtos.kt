@@ -17,6 +17,7 @@ data class LifecycleEventDto(
     val state: String,
     val occurredAt: String,
     val title: String? = null,
+    @kotlinx.serialization.Transient val relayReceivedAt: String? = null,
 )
 
 @Serializable

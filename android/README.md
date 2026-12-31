@@ -1480,7 +1480,16 @@ includes capture, sanitization/limits, a blocked collector, failed output, norma
 protection and another JVM remaining alive. This is diagnostic support, not a fix for an unidentified
 hang. The bounded repeat record is in `../docs/ANDROID_CI_DIAGNOSTICS.md`.
 
-### Optional FCM push (HG-94)
+### FCM push (HG-94)
+
+Distribution requires all four client values and verifies the compiled APK before publication
+(see `../docs/APP_UPDATE.md`). Plain development builds and ordinary CI can omit them.
+The inbox and FCM fallback consult the same device-local read receipts. The newest 2,048 read
+conversations keep the last observed terminal event and viewing time per account installation,
+Mac and profile. For socket-only turns, late inbox records are checked against the viewing time
+using Gateway receipt time where available. Known terminal IDs are acknowledged as read for this
+installation on a best-effort basis after local persistence. Losing the network does not block local reads. This fallback assumes synchronized clocks. A live progress hint from the list or chat
+expires after 75 seconds without confirmation and does not grant control of a remote session.
 
 A build carries FCM wake hints only when it is given the four Firebase client values; without them
 the app never initialises Firebase and keeps its periodic inbox check. They are read at configure

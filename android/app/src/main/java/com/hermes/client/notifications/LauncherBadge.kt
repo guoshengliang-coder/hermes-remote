@@ -40,12 +40,18 @@ fun badgeCount(
     unread: Set<String>,
     cards: Map<SessionRuntimeKey, NotificationSpec>,
     knownSessions: Set<String>?,
+    retained: Collection<SessionRuntimeKey> = emptyList(),
 ): Int? {
     if (knownSessions == null) return null
     val needsUser = cards.entries
         .filter { (_, spec) -> spec.kind?.needsUser == true }
         .map { (key, _) -> SessionReadStore.token(key.profile, key.sessionId, key.deviceId) }
-    return (unread.intersect(knownSessions) + needsUser).size
+    // A fresh completion can arrive before pagination has reached this chat. Its card is
+    // itself a route to the conversation, but still require an unread marker.
+    val reachable = (cards.filterValues { it.kind?.terminal == true }.keys + retained).map {
+        SessionReadStore.token(it.profile, it.sessionId, it.deviceId)
+    }
+    return (unread.intersect(knownSessions + reachable) + needsUser).size
 }
 
 /**

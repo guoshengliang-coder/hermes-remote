@@ -88,6 +88,10 @@ jobs:
       - name: Check release prerequisites before building
         env:
           HAS_HERMES_DEBUG_KEYSTORE_BASE64: ${{ secrets.HERMES_DEBUG_KEYSTORE_BASE64 != '' }}
+          HAS_HERMES_FCM_API_KEY: ${{ secrets.HERMES_FCM_API_KEY != '' }}
+          HAS_HERMES_FCM_APP_ID: ${{ secrets.HERMES_FCM_APP_ID != '' }}
+          HAS_HERMES_FCM_PROJECT_ID: ${{ secrets.HERMES_FCM_PROJECT_ID != '' }}
+          HAS_HERMES_FCM_SENDER_ID: ${{ secrets.HERMES_FCM_SENDER_ID != '' }}
           HAS_MISSIONGO_ENDPOINT: ${{ secrets.MISSIONGO_ENDPOINT != '' }}
           HAS_MISSIONGO_SDK_TOKEN: ${{ secrets.MISSIONGO_SDK_TOKEN != '' }}
           HAS_RELEASE_SSH_PRIVATE_KEY: ${{ secrets.RELEASE_SSH_PRIVATE_KEY != '' }}
@@ -134,6 +138,10 @@ jobs:
           # build through the gitignored android/missiongo.properties, which a runner never has, so
           # without them a released APK would silently ship without the feature. Ordinary CI is
           # deliberately left without them and exercises the not-configured path instead.
+          HERMES_FCM_API_KEY: ${{ secrets.HERMES_FCM_API_KEY }}
+          HERMES_FCM_APP_ID: ${{ secrets.HERMES_FCM_APP_ID }}
+          HERMES_FCM_PROJECT_ID: ${{ secrets.HERMES_FCM_PROJECT_ID }}
+          HERMES_FCM_SENDER_ID: ${{ secrets.HERMES_FCM_SENDER_ID }}
           MISSIONGO_ENDPOINT: ${{ secrets.MISSIONGO_ENDPOINT }}
           MISSIONGO_SDK_TOKEN: ${{ secrets.MISSIONGO_SDK_TOKEN }}
         run: |

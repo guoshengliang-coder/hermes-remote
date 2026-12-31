@@ -26,6 +26,15 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.hermes.client.notifications.NotificationKind
+import com.hermes.client.notifications.NotificationPrefs
+import com.hermes.client.notifications.badgeCount
+import com.hermes.client.notifications.planNotifications
+import com.hermes.client.data.repository.SessionReadMarkers
+import com.hermes.client.data.repository.SeenTurn
+import com.hermes.client.data.repository.SessionAccess
+import com.hermes.client.data.repository.SessionAccessState
+import com.hermes.client.ui.localization.AppLanguage
 
 /** The fields SessionRuntime carries purely for the one-card-per-session notification projection. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -75,7 +84,11 @@ class SessionRuntimeNotificationStateTest : SessionRuntimeTest() {
 
     private class Fixture(val store: SessionRuntimeStore, val events: MutableSharedFlow<ServerEvent>)
 
-    private fun TestScope.fixture(): Fixture {
+    private fun TestScope.fixture(
+        age: Long = 0L,
+        reads: SessionReadMarkers? = null,
+        sendRead: (suspend (String) -> Unit)? = null,
+    ): Fixture {
         val events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 64)
         val chat = legacyChatRepositoryFixture()
         every { chat.events } returns events
@@ -83,7 +96,7 @@ class SessionRuntimeNotificationStateTest : SessionRuntimeTest() {
         val profiles = mockk<ProfileManager>(relaxed = true)
         every { profiles.active } returns MutableStateFlow<String?>("personal")
         val scope = eagerAppScope()
-        return Fixture(SessionRuntimeStore(chatRepository = chat, appScope = scope, profiles = profiles), events)
+        return Fixture(SessionRuntimeStore(chatRepository = chat, appScope = scope, profiles = profiles, readStore = reads, sendReadReceipt = sendRead, clock = { System.currentTimeMillis() - age }), events)
     }
 
     @Test fun a_run_start_stamps_its_start_time_and_resets_todo_counts() = runTest {
@@ -286,5 +299,193 @@ class SessionRuntimeNotificationStateTest : SessionRuntimeTest() {
         f.store.updateChat(key) { it.copy(pendingClarify = ClarifyRequest("req2", listOf(ClarifyQuestion("", "C?")))) }
         f.store.settleShadeAnswer(key, ShadeAnswer(false, "req2", false, null, "sure"), false, com.hermes.client.ui.localization.AppLanguage.EN)
         assertNull(f.store.runtimes.value.getValue(key).chat.pendingClarify)
+    }
+
+    @Test fun inboxFirstArrivesHoursAfterReadingASocketAnswer() = runTest {
+        val noon = java.time.Instant.now().minusSeconds(21600)
+        val id = "relay_cursor/personal/s1"
+        val seen = SeenTurn(id, noon.plusSeconds(5).toEpochMilli(), 0, "")
+        val reads = object : SessionReadMarkers {
+            override val unread = MutableStateFlow(emptySet<String>())
+            override suspend fun markRead(token: String) = Unit
+            override suspend fun markUnread(token: String) = Unit
+            var attempts = 0
+            override suspend fun seenTurns(): Map<String, SeenTurn> {
+                if (++attempts == 1) throw java.io.IOException()
+                return mapOf(id to seen)
+            }
+        }
+        val store = fixture(reads = reads).store
+        val key = store.register("s1", "personal")
+        assertTrue(runCatching { store.prepareLifecycleSync() }.isFailure)
+        store.prepareLifecycleSync()
+        store.applyObservedLifecycle(lifecycle("run.completed", "s1", noon.toString())
+            .copy(relayReceivedAt = noon.plusSeconds(1).toString()))
+        assertTrue(plan(store).cards.isEmpty())
+        assertTrue(store.unreadTokens.value.isEmpty())
+        store.applyObservedLifecycle(lifecycle("run.completed", "s1", noon.plusSeconds(15).toString()))
+        assertEquals(NotificationKind.COMPLETED, plan(store).cards[key]?.kind)
+    }
+
+    @Test fun openingPreviousResultOfflineCannotAcknowledgeALaterRequest() = runTest {
+        val store = fixture().store
+        val key = store.register("s1", "personal")
+        val now = java.time.Instant.now()
+        store.applyObservedLifecycle(lifecycle("run.completed", "s1", now.minusSeconds(120).toString()))
+        store.markRead(key)
+        store.applyObservedLifecycle(lifecycle("run.waiting", "s1", now.minusSeconds(150).toString()))
+        assertTrue(plan(store).cards.isEmpty())
+        store.applyObservedLifecycle(lifecycle("run.waiting", "s1", now.minusSeconds(60).toString()))
+        assertEquals(NotificationKind.NEEDS_ATTENTION, plan(store).cards[key]?.kind)
+    }
+
+    @Test fun cachedHistoryDoesNotHidePendingApproval() = runTest {
+        val store = fixture().store
+        val key = store.register("s1", "personal")
+        store.markHistoryLoading(key, listOf(com.hermes.client.domain.ChatMessage(
+            "old", com.hermes.client.domain.Role.ASSISTANT, "cached",
+        )))
+        store.markRead(key)
+        store.applyObservedLifecycle(lifecycle("run.waiting", "s1", java.time.Instant.now().minusSeconds(60).toString()))
+        assertEquals(NotificationKind.NEEDS_ATTENTION, plan(store).cards[key]?.kind)
+    }
+
+    @Test fun priorObservedTurnDoesNotMakeViewedSocketCompletionNew() = runTest {
+        val f = fixture()
+        val key = f.store.register("s1", "personal")
+        val now = java.time.Instant.now()
+        f.store.applyObservedLifecycle(lifecycle("run.completed", "s1", now.minusSeconds(20).toString()))
+        f.store.markRead(key)
+        f.store.beginPrompt(key, "second")
+        f.events.emit(event("message.start", "s1"))
+        f.events.emit(event("message.complete", "s1"))
+        runCurrent()
+        f.store.markRead(key)
+        f.store.applyObservedLifecycle(lifecycle("run.completed", "s1", now.plusSeconds(1).toString()))
+        assertTrue(plan(f.store).cards.isEmpty())
+        assertTrue(f.store.unreadTokens.value.isEmpty())
+    }
+
+    @Test fun seenSocketReplayFollowedByShortTurn() = runTest {
+        val f = fixture()
+        val key = f.store.register("s1", "personal")
+        f.events.emit(event("message.start", "s1"))
+        f.events.emit(event("message.complete", "s1"))
+        runCurrent()
+        f.store.markRead(key)
+        val now = java.time.Instant.now()
+        f.store.applyObservedLifecycle(lifecycle("run.completed", "s1", now.minusSeconds(1).toString()))
+        assertTrue(plan(f.store).cards.isEmpty())
+        f.store.applyObservedLifecycle(lifecycle("run.completed", "s1", now.plusSeconds(5).toString()))
+        assertEquals(NotificationKind.COMPLETED, plan(f.store).cards[key]?.kind)
+        assertTrue("personal/s1" in f.store.unreadTokens.value)
+    }
+
+    @Test fun distinctCompletionWithoutStartIsNotSuppressed() = runTest {
+        val store = fixture().store
+        val key = store.register("s1", "personal")
+        val now = java.time.Instant.now()
+        store.applyObservedLifecycle(lifecycle("run.completed", "s1", now.toString()))
+        store.markRead(key)
+        store.applyObservedLifecycle(lifecycle("run.completed", "s1", now.plusSeconds(2).toString()))
+        assertEquals(NotificationKind.COMPLETED, plan(store).cards[key]?.kind)
+    }
+
+    @Test fun restartDropsReadEventButAcceptsNextTurn() = runTest {
+        val reads = object : SessionReadMarkers {
+            override val unread = MutableStateFlow(emptySet<String>())
+            var saved: String? = null
+            override suspend fun markRead(token: String) { unread.value -= token }
+            override suspend fun markUnread(token: String) { unread.value += token }
+            override suspend fun markSeen(token: String, receipt: SeenTurn) {
+                saved = receipt.encode()
+                markRead(token)
+            }
+            override suspend fun seenTurns() = listOfNotNull(saved?.let(SeenTurn::decode)).associateBy { it.id }
+        }
+        val acks = mutableListOf<String>()
+        val first = fixture(reads = reads, sendRead = { acks.add(it) }).store
+        val key = first.register("s1", "personal")
+        val now = java.time.Instant.now()
+        val done = lifecycle("run.completed", "s1", now.toString())
+        first.applyObservedLifecycle(done)
+        first.markRead(key)
+        runCurrent()
+        assertEquals(listOf(done.eventId), acks)
+        val fresh = fixture(reads = reads).store
+        fresh.register("s1", "personal")
+        fresh.prepareLifecycleSync()
+        fresh.applyObservedLifecycle(done)
+        assertTrue(plan(fresh).cards.isEmpty())
+        fresh.applyObservedLifecycle(lifecycle("run.started", "s1", now.plusSeconds(1).toString()))
+        fresh.applyObservedLifecycle(lifecycle("run.completed", "s1", now.plusSeconds(2).toString()))
+        assertEquals(NotificationKind.COMPLETED, plan(fresh).cards[key]?.kind)
+    }
+
+    private fun plan(s: SessionRuntimeStore) = planNotifications(
+        s.runtimes.value.values, emptySet(), false, NotificationPrefs(enabled = true), AppLanguage.EN, false,
+    )
+
+    @Test fun delayedSameBatchAfterSocketRead() = runTest {
+        val f = fixture()
+        val key = f.store.register("s1", "personal")
+        f.events.emit(event("message.start", "s1"))
+        f.events.emit(event("message.complete", "s1"))
+        runCurrent()
+        f.store.markRead(key)
+        assertTrue(plan(f.store).cards.isEmpty())
+        f.store.applyObservedLifecycle(lifecycle("run.started", "s1", "2026-12-30T04:00:00Z"))
+        f.store.applyObservedLifecycle(lifecycle("run.completed", "s1", "2026-12-30T04:01:00Z"))
+        assertTrue(plan(f.store).cards.isEmpty())
+        assertEquals(0, badgeCount(f.store.unreadTokens.value, plan(f.store).cards, setOf("personal/s1")))
+    }
+
+    @Test fun accessCompletionCardAndBadge() = runTest {
+        val f = fixture()
+        val key = f.store.register("s1", "personal")
+        f.events.emit(event("message.start", "s1"))
+        runCurrent()
+        assertEquals(NotificationKind.RUNNING, plan(f.store).cards[key]?.kind)
+        f.store.applyAuthoritativeAccess(key, SessionAccess(SessionAccessState.AVAILABLE, running = false, writable = true, ownerSurface = null))
+        f.store.applyObservedLifecycle(lifecycle("run.completed", "s1", java.time.Instant.now().toString()))
+        assertEquals(NotificationKind.COMPLETED, plan(f.store).cards[key]?.kind)
+        assertEquals(1, badgeCount(f.store.unreadTokens.value, plan(f.store).cards, setOf("personal/s1")))
+    }
+
+    @Test fun listRunProjectsProgress() {
+        val key = SessionRuntimeKey("personal", "s1")
+        val projected = ListRunHint(true, 0L, 0L).project(key, null)!!
+        assertTrue(projected.chat.remoteRunning)
+        assertTrue(planNotifications(listOf(projected), emptySet(), false, NotificationPrefs(enabled = true), AppLanguage.EN, false).cards[key]?.kind == NotificationKind.RUNNING)
+    }
+
+    @Test fun oldCompletionOnlyAfterReading() = runTest {
+        for (age in listOf(30000L, 3 * 3_600_000L)) {
+            val f = fixture(age)
+            val key = f.store.register("s1", "personal")
+            f.store.applyAuthoritativeAccess(key, SessionAccess(SessionAccessState.OWNED_ELSEWHERE, running = true, writable = false, ownerSurface = "cli"))
+            f.store.applyAuthoritativeAccess(key, SessionAccess(SessionAccessState.AVAILABLE, running = false, writable = true, ownerSurface = null))
+            f.store.markRead(key)
+            assertTrue(plan(f.store).cards.isEmpty())
+            val occurred = f.store.runtimes.value.getValue(key).lastTerminalAt
+            f.store.applyObservedLifecycle(lifecycle("run.completed", "s1", java.time.Instant.ofEpochMilli(occurred).toString()))
+            assertFalse(plan(f.store).cards[key]?.kind == NotificationKind.COMPLETED)
+            assertFalse("personal/s1" in f.store.unreadTokens.value)
+        }
+    }
+
+    @Test fun olderCompletionCannotEndNewLiveRun() = runTest {
+        val f = fixture()
+        val key = f.store.register("s1", "personal")
+        f.events.emit(event("message.start", "s1"))
+        f.events.emit(event("message.complete", "s1"))
+        runCurrent()
+        f.store.markRead(key)
+        f.events.emit(event("message.start", "s1"))
+        runCurrent()
+        assertEquals(NotificationKind.RUNNING, plan(f.store).cards[key]?.kind)
+        f.store.applyObservedLifecycle(lifecycle("run.completed", "s1", "2026-12-30T04:01:00Z"))
+        assertEquals(NotificationKind.RUNNING, plan(f.store).cards[key]?.kind)
+        assertFalse("personal/s1" in f.store.unreadTokens.value)
     }
 }

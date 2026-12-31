@@ -153,7 +153,7 @@ test('protected workflows reject missing inputs before dependency installation, 
     assert.ok(start > 0 && end > start);
     const block = workflow.slice(start, end);
     assert.ok(end < workflow.indexOf('npm ci'), filename);
-    assert.equal(block.match(/secrets\./g)?.length, profile === 'android' ? 5 : profile === 'desktop-app' ? 7 : 1);
+    assert.equal(block.match(/secrets\./g)?.length, profile === 'android' ? 9 : profile === 'desktop-app' ? 7 : 1);
     for (const name of INPUT_PROFILES[profile]) {
       assert.match(block, new RegExp(`HAS_${name}: \\$\\{\\{ (secrets|vars)\\.\\w+ != '' \\}\\}`));
     }

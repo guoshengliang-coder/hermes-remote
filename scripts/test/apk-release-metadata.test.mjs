@@ -25,7 +25,7 @@ const gateJson = (extra = {}) => ({
   gate: 'APK_RELEASE_OK', versionName: '0.1.75', versionCode: 76,
   artifact: '/build/Hermes-Remote-0.1.75-debug.apk', sizeBytes: 4321,
   certificateSha256: CERT, sha256: 'a'.repeat(64), minSdk: 26,
-  missionGoConfigured: true, ...extra,
+  missionGoConfigured: true, fcmConfigured: true, ...extra,
 });
 
 async function workspace() {
@@ -111,6 +111,7 @@ test('a gate without a trustworthy minSdk cannot publish metadata', async () => 
 });
 
 test('a public release gate must prove MissionGo configuration was verified', async () => {
+  for (const bad of [undefined, false, 1, "true"]) await assert.rejects(buildMetadata(gateJson({fcmConfigured: bad})), /Firebase/);
   const {missionGoConfigured, ...withoutProof} = gateJson();
   await assert.rejects(buildMetadata(withoutProof), /MissionGo configuration/);
   for (const bad of [false, 'true', 1, null]) {

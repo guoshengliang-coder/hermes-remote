@@ -4,6 +4,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.hermes.client.data.diagnostics.DebugLog
+import com.hermes.client.data.progress.isTerminalVerdict
 import com.hermes.client.data.progress.SessionRuntimeKey
 import com.hermes.client.data.progress.SessionRuntimeStore
 import com.hermes.client.data.repository.NotificationSettings
@@ -56,6 +57,8 @@ class SessionNotificationCoordinator @Inject constructor(
 
     private val lock = Any()
     private val posted = HashMap<SessionRuntimeKey, NotificationSpec>()
+    private val retainedResults = mutableSetOf<Int>()
+    private var postedBadge: Int? = null
     private var postedSummary: NotificationSummary? = null
 
     val appInForeground: Boolean get() = foreground.value
@@ -73,8 +76,8 @@ class SessionNotificationCoordinator @Inject constructor(
         // Drop the cards a previous process left that are stale on sight — an ongoing "running"
         // card after a kill describes a run nobody is watching any more. The 「需要你处理」 cards
         // stay: they do not need updating, they need to be tappable, and the shade is the only
-        // place an approval survives a swipe-away at all (HG-31, see cancelSessionCards).
-        runCatching { notifier.cancelSessionCards() }
+        // place an approval survives a swipe-away at all (HG-31, see retainSessionResults).
+        runCatching { retainedResults.addAll(notifier.retainSessionResults()) }
         // Persist every list load so a later push-woken process, which never loads one, can still
         // count the badge (HG-103).
         appScope.launch {
@@ -87,10 +90,12 @@ class SessionNotificationCoordinator @Inject constructor(
             merge(
                 runtimes.runtimes,
                 runtimes.visibleSessions,
+                runtimes.notificationHints,
                 // refresh() reads this to decide what to suppress, so it has to be a trigger too:
                 // a key leaving the restored set usually coincides with a runtime change, but
                 // markRead clears it without necessarily moving the phase.
                 runtimes.restoredKeys,
+                runtimes.restoreComplete,
                 // The badge counts unread sessions, and markRead can clear one without moving any
                 // phase — without this the icon would keep a count the session list has dropped.
                 runtimes.unreadTokens,
@@ -131,7 +136,11 @@ class SessionNotificationCoordinator @Inject constructor(
      * newer one.
      */
     fun refresh() = synchronized(lock) {
-        val snapshot = runtimes.runtimes.value
+        val restored = runtimes.restoreComplete.value
+        val snapshot = runtimes.runtimes.value.toMutableMap()
+        runtimes.notificationHints.value.forEach { (key, hint) ->
+            hint.project(key, snapshot[key])?.let { snapshot[key] = it }
+        }
         // A phase restored from disk is an honest thing to draw in a row, but not yet enough to
         // assert on the high-importance channel: this process has not verified the claim with any
         // live evidence. Planning around them also leaves the real card a previous process posted
@@ -148,6 +157,18 @@ class SessionNotificationCoordinator @Inject constructor(
             actionStates = actionStates.value,
             dismissed = dismissed,
         )
+        if (restored && prefsLoaded && retainedResults.isNotEmpty()) {
+            val stillUnread = snapshot.values.filter { it.phase.isTerminalVerdict && it.key in unconfirmed }
+                .mapNotNull { runtime ->
+                    val input = runtime.toNotificationInput(null, false, NotificationActionState.NONE)
+                    projectSessionNotification(input, prefs)?.id
+                }.toSet()
+            val replaced = plan.cards.values.map { it.id }.toSet()
+            retainedResults.removeIf { id ->
+                if (id !in stillUnread && id !in replaced) runCatching { notifier.cancel(id) }
+                id !in stillUnread
+            }
+        }
         // A card the user looked at in the open chat must not return when they navigate away.
         plan.seen.forEach { (key, kind) -> dismissed[key] = kind }
         // A dismissal only covers the kind that was swiped; a new state is a new card.
@@ -167,20 +188,31 @@ class SessionNotificationCoordinator @Inject constructor(
             runtimes.unreadTokens.value,
             plan.cards,
             knownSessionsForBadge(sessions.cachedSessionTokens(), persistedKnownSessions),
+            retained = snapshot.keys.filter { notificationIdFor(it) in retainedResults },
         )
         run {
-            val ops = diffPlan(posted, postedSummary, plan)
+            val ops = diffPlan(posted, postedSummary, plan).toMutableList()
+            if (plan.summary != null && plan.summary == postedSummary && badgeNumber != postedBadge) {
+                ops += NotificationOp.Summary(plan.summary)
+            }
+            val failed = mutableSetOf<SessionRuntimeKey>()
             ops.forEach { op ->
                 runCatching {
                     when (op) {
-                        is NotificationOp.Post -> notifier.post(op.spec)
+                        is NotificationOp.Post -> if (!notifier.post(op.spec)) {
+                            op.spec.sessionKey?.let { failed.add(it) }
+                        }
                         is NotificationOp.Cancel -> notifier.cancel(op.id)
                         is NotificationOp.Summary -> op.summary?.let { notifier.postSummary(it, badgeNumber ?: 0) } ?: notifier.cancelSummary()
                     }
-                }.onFailure { DebugLog.log("notif", "apply $op failed: ${it.message}") }
+                }.onFailure {
+                    if (op is NotificationOp.Post) op.spec.sessionKey?.let(failed::add)
+                    DebugLog.log("notif", "apply ${op.javaClass.simpleName} failed: ${it.javaClass.simpleName}")
+                }
             }
             posted.clear()
-            posted.putAll(plan.cards)
+            posted.putAll(plan.cards.filterKeys { it !in failed })
+            postedBadge = badgeNumber
             postedSummary = plan.summary
         }
         // Outside the ops loop: the OEM badge is not a notification and has to be corrected even
