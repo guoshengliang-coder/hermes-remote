@@ -101,6 +101,7 @@ import kotlinx.serialization.json.contentOrNull
     @Serializable(with = MessageContentSerializer::class) val displayContent: String? = null,
     // Server-injected timeline markers (async_delegation_complete, model_switch, hidden, …).
     // Optional: older gateways and plain user turns simply omit them.
+    @SerialName("finish_reason") val finishReason: String? = null,
     @SerialName("message_uid") val messageUid: String? = null,
     @SerialName("absorbed_message_uids") val absorbedMessageUids: kotlinx.serialization.json.JsonElement? = null,
     @SerialName("display_kind") val displayKind: String? = null,

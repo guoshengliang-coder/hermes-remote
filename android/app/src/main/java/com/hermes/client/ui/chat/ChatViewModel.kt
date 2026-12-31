@@ -1675,6 +1675,7 @@ class ChatViewModel @Inject constructor(
                 // byte-for-byte identical history must not remount/reparse the transcript.
                 _refreshEvents.emit(
                     when {
+                        after?.chat?.replySync != null -> ConversationRefreshEvent.FAILED
                         wasActive && !stillActive -> ConversationRefreshEvent.RUN_ENDED
                         stillActive -> {
                             _lastConfirmedRunElapsedMs.value = after?.runStartedAt?.let { System.currentTimeMillis() - it }

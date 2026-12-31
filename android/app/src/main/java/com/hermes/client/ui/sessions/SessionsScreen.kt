@@ -807,6 +807,7 @@ internal fun SessionRow(
                         isBot || session.pendingCreationUnconfirmed -> MaterialTheme.colorScheme.outline
                         unsentLine -> statusColor(StatusTone.BAD)
                         rowRuntime?.chat?.remoteRunning == true -> statusColor(StatusTone.RUNNING)
+                        rowRuntime?.chat?.replySync != null -> MaterialTheme.colorScheme.onSurfaceVariant
                         else -> runtimeColor(rowRuntime!!.phase)
                     },
                     maxLines = 1,
@@ -997,6 +998,11 @@ internal fun sessionStatusLine(
     val value = runtime ?: return null
     if (value.chat.remoteRunning && !value.phase.isActive) return localized(language, "会话运行中", "Conversation running")
     if (value.phase == SessionRunPhase.IDLE && !value.hasRunningProcesses) return null
+    if (value.phase == SessionRunPhase.COMPLETED_UNREAD) when (value.chat.replySync) {
+        com.hermes.client.ui.chat.ReplySync.CHECKING -> return localized(language, "正在同步", "Syncing")
+        com.hermes.client.ui.chat.ReplySync.INCOMPLETE -> return localized(language, "待核对", "Unconfirmed")
+        null -> Unit
+    }
     return runtimeLabel(value, language).takeIf { it.isNotBlank() }
 }
 
@@ -1055,7 +1061,7 @@ internal enum class SessionRowTrailing { RUNTIME, UNREAD, NONE }
 internal fun sessionRowTrailing(runtime: SessionRuntime?, unread: Boolean): SessionRowTrailing = when {
     runtime?.hasActiveWork == true || runtime?.chat?.remoteRunning == true -> SessionRowTrailing.RUNTIME
     unread -> SessionRowTrailing.UNREAD
-    runtime?.phase == SessionRunPhase.COMPLETED_UNREAD -> SessionRowTrailing.RUNTIME
+    runtime?.phase == SessionRunPhase.COMPLETED_UNREAD && runtime.chat.replySync == null -> SessionRowTrailing.RUNTIME
     else -> SessionRowTrailing.NONE
 }
 

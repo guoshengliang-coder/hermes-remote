@@ -13,6 +13,13 @@ class SessionPhaseRecordTest {
     private fun record(id: String, phase: String = "COMPLETED_UNREAD", lastEventAt: Long = 0L) =
         SessionPhaseRecord(sessionId = id, phase = phase, lastEventAt = lastEventAt)
 
+    @Test fun pendingOutcomeSurvivesAndOldRecordsDefaultToSettled() {
+        val pending = record("pending").copy(needsReplyCheck = true, previousReplyId = 44L, observedStart = 1234L)
+        assertEquals(pending, decodePhaseRecords(encodePhaseRecords(listOf(pending))).single())
+        val legacy = """[{"v":1,"sessionId":"old","phase":"COMPLETED_UNREAD"}]"""
+        assertEquals(false, decodePhaseRecords(legacy).single().needsReplyCheck)
+    }
+
     @Test fun aRecordSurvivesARoundTrip() {
         val original = SessionPhaseRecord(
             sessionId = "s1",

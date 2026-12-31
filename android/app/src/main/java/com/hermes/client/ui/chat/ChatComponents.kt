@@ -551,6 +551,7 @@ fun ChatMessageList(
     /** The older-page load at the top of the transcript (HG-104). */
     olderHistory: OlderHistoryUiState = OlderHistoryUiState(),
     historyChanged: Boolean = false,
+    onRetryReply: () -> Unit = {},
     /** The reader scrolled to the top: load the page before it. */
     onLoadOlder: () -> Unit = {},
     onRetryOlder: () -> Unit = {},
@@ -1072,7 +1073,8 @@ fun ChatMessageList(
             // A locally created session has nothing to load and nothing to fail: the greeting
             // overlay (ChatScreen) owns this area, so render only the blank ground for it.
             isNewSession -> Box(modifier.fillMaxSize())
-            state.historyLoading -> ChatHistorySkeleton(modifier.fillMaxSize())
+            state.replySync == ReplySync.INCOMPLETE -> ReplySyncFailure(onRetryReply)
+            state.replySync == ReplySync.CHECKING || state.historyLoading -> ChatHistorySkeleton(modifier.fillMaxSize())
             state.historyError != null -> Box(
                 modifier.fillMaxSize().padding(24.dp),
                 contentAlignment = Alignment.Center,
@@ -1271,7 +1273,8 @@ fun ChatMessageList(
                             alignment = Alignment.BottomStart,
                         ),
                 ) {
-                    if (processesVisible || visibleSubagents.isNotEmpty() || sessionRunIndicator) {
+                    if (processesVisible || visibleSubagents.isNotEmpty() || sessionRunIndicator ||
+                        state.replySync == ReplySync.INCOMPLETE) {
                         Column(Modifier.padding(top = TURN_SPACING), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             // The run is active but no bubble is streaming yet (docs/DESIGN.md §5.6):
                             // the indicator belongs to the session's run, so it lives in this
@@ -1279,6 +1282,7 @@ fun ChatMessageList(
                             if (sessionRunIndicator) {
                                 RunningStatusLine(sessionRunPlaceholder(sessionId, runStartedAt))
                             }
+                            if (state.replySync == ReplySync.INCOMPLETE) ReplySyncFailure(onRetryReply)
                             if (visibleSubagents.isNotEmpty()) SubagentsCard(visibleSubagents)
                             if (processesVisible) BackgroundProcessesCard(visibleProcesses)
                         }
@@ -1392,7 +1396,7 @@ fun ChatMessageList(
             // is scrolling to and never moves what they are reading.
             olderHistory.error?.let { error ->
                 item(key = OLDER_HISTORY_ERROR_KEY) {
-                    OlderHistoryFailedRow(error, onRetry = if (error.retryable) onRetryOlder else null)
+                    HistoryFailedRow(error, onRetry = if (error.retryable) onRetryOlder else null)
                 }
             }
         }
@@ -1421,7 +1425,8 @@ fun ChatMessageList(
         // the "refresh with content already visible" row of docs/DESIGN.md §5.4's table: a 2dp
         // line that does not cover what is being read, never a skeleton over readable text.
         // An older page on its way is the same row of that table: 加载更多 (HG-104).
-        val checkingChange = historyChanged && state.historyLoading && state.historyLoaded
+        val checkingChange = state.replySync == ReplySync.CHECKING ||
+            (historyChanged && state.historyLoading && state.historyLoaded)
         val revealChange = com.hermes.client.ui.components.showSessionUpdate(sessionId, checkingChange)
         if (transcriptAlpha >= 1f && (revealChange || olderHistory.loading)) {
             com.hermes.client.ui.components.TopProgressLine(
@@ -1555,6 +1560,15 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatScrollControls(
     }
 }
 
+@Composable
+private fun ReplySyncFailure(retry: () -> Unit) {
+    HistoryFailedRow(
+        com.hermes.client.data.error.AppError(com.hermes.client.data.error.AppErrorCode.HISTORY_INCOMPLETE, true),
+        retry,
+        tag = "reply-sync-error",
+    )
+}
+
 /** Start the older-page load this many turns before the very top (HG-104). */
 internal const val OLDER_HISTORY_PREFETCH_ITEMS = 3
 
@@ -1566,16 +1580,17 @@ internal const val OLDER_HISTORY_ERROR_KEY = "older-history-error"
  * missing. The retry is offered only when the classified failure says retrying can help.
  */
 @Composable
-private fun OlderHistoryFailedRow(
+private fun HistoryFailedRow(
     error: com.hermes.client.data.error.AppError,
     onRetry: (() -> Unit)?,
+    tag: String = "older-history-error",
 ) {
     val language = LocalAppLanguage.current
     Column(
         Modifier
             .fillMaxWidth()
             .padding(top = TURN_SPACING, bottom = 4.dp)
-            .testTag("older-history-error"),
+            .testTag(tag),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -1712,14 +1727,32 @@ private fun MessageBubble(
         TimelineNoteRow(note, msg)
         return
     }
+    val interrupted = msg.role == Role.ASSISTANT && msg.interrupted && !msg.isStreaming
     androidx.compose.runtime.CompositionLocalProvider(
         LocalChatSearch provides searchContext,
         LocalTurnIsCurrentHit provides (searchContext != null && searchContext.currentMessageId == msg.id),
     ) {
         when (msg.role) {
             Role.USER -> UserBubble(msg, onEditResend, onOpenImage, onFileOpen, onFileShare, landingAlpha = landingAlpha, onRetrySend = onRetrySend, onCheckDelivery = onCheckDelivery, onRemoveUnknownNotice = onRemoveUnknownNotice, deliveryRecovery = deliveryRecovery, onDiscardSend = onDiscardSend, sendDiagnostic = sendDiagnosticFor(msg.id), sendErrorCode = sendErrorCodeFor(msg.id))
-            else -> AssistantTurn(msg, canRegenerate, showAssistantActions, onRegenerate, onRetryWithModel, onOpenTableFullscreen, isSpeaking, onReadAloud, onStopReading, onOpenImage, onFileOpen, onFileShare, smoothLiveResize = smoothLiveResize, landingAlpha = landingAlpha)
+            else -> if (!interrupted || msg.text.isNotBlank() || msg.tools.isNotEmpty() ||
+                msg.thinking.isNotBlank() || msg.images.isNotEmpty() || msg.files.isNotEmpty()
+            ) AssistantTurn(
+                msg, canRegenerate && !interrupted, showAssistantActions && (!interrupted || msg.text.isNotBlank()),
+                onRegenerate, onRetryWithModel, onOpenTableFullscreen, isSpeaking, onReadAloud, onStopReading,
+                onOpenImage, onFileOpen, onFileShare, smoothLiveResize = smoothLiveResize, landingAlpha = landingAlpha,
+            )
+        }
     }
+    if (interrupted) {
+        val language = LocalAppLanguage.current
+        Text(
+            localized(language, "本轮已中断", "Turn interrupted") +
+                if (msg.serverId != null) " (${com.hermes.client.data.error.AppErrorCode.RUN_UNCONFIRMED.value})" else "",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
     }
 }
 
