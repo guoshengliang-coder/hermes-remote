@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -619,9 +620,22 @@ class SessionsViewModel @Inject constructor(
         }
     }
 
+    private val feedback = SessionRefreshFeedback()
+    private data class Notice(val owner: ListOwner, val read: Any, val error: AppError)
+    private val notices = kotlinx.coroutines.flow.MutableSharedFlow<Notice>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
+    )
+    internal val refreshNotices = notices.mapNotNull { notice ->
+        if (notice.owner == listOwner() && _state.value.error == notice.error && feedback.consume(notice.read)) {
+            notice.owner to notice.error
+        } else null
+    }
+    private var pendingExplicit: ListOwner? = null
+
     private var startupVisibilityOwner: Pair<String, String?>? = null
 
-    private fun startupListOwner() = roleFilterScope() to accountSessions?.session?.value?.modelSyncGeneration
+    internal fun listOwner() = roleFilterScope() to accountSessions?.session?.value?.modelSyncGeneration
 
     init {
         restoreSelectedRoute()
@@ -643,20 +657,17 @@ class SessionsViewModel @Inject constructor(
             val rows = sessions.cachedAllProfiles()
             _state.value = _state.value.copy(sessions = rows, loading = false)
             accountSessions?.routingContext()?.let { runtimeStore.reconcileSendListFeedback(it, rows) }
-            startupVisibilityOwner = startupListOwner()
+            startupVisibilityOwner = listOwner()
         }
         if (!preloaded) viewModelScope.launch { profileManager.refresh() }
         // The list is scoped to the active profile (like the desktop, one tenant at a time), so it
         // reloads whenever the selected profile changes — including the first value once it loads.
         // The derived project tree is scoped the same way, so rebuild it too when it was loaded.
         viewModelScope.launch {
-            var useStartupSnapshot = preloaded
+            var initial = true
             profileManager.active.collect {
-                if (useStartupSnapshot) {
-                    useStartupSnapshot = false
-                } else {
-                    refresh()
-                }
+                if (!initial || !preloaded) enqueueRefresh(automatic = initial)
+                initial = false
                 if (_projects.value.tree.isNotEmpty()) loadProjectTree()
                 if (_archived.value.sessions.isNotEmpty()) loadArchived()
             }
@@ -689,7 +700,10 @@ class SessionsViewModel @Inject constructor(
         }
     }
 
-    fun refresh() {
+    fun refresh() = enqueueRefresh(automatic = false)
+
+    private fun enqueueRefresh(automatic: Boolean) {
+        if (!automatic) pendingExplicit = listOwner()
         // A row saying 思考中 is the store's belief, not the server's; a user-driven refresh asks.
         runtimeStore.probeActiveRuntimes(reason = "list-refresh", staleOnly = false)
         refreshVersion++
@@ -700,7 +714,9 @@ class SessionsViewModel @Inject constructor(
                 trackListRefresh {
                     do {
                         val handlingVersion = refreshVersion
-                        refreshOnce()
+                        val automatic = pendingExplicit != listOwner()
+                        pendingExplicit = null
+                        refreshOnce(automatic)
                     } while (handlingVersion != refreshVersion && roleFilterScope() == scope)
                 }
             } while (roleFilterScope() != scope)
@@ -710,7 +726,7 @@ class SessionsViewModel @Inject constructor(
     /** A return to the list waits for an in-flight send before relinquishing its WebSocket route. */
     fun onVisible() {
         cron.invalidatePendingReads()
-        val reuseStartupList = startupVisibilityOwner == startupListOwner()
+        val reuseStartupList = startupVisibilityOwner == listOwner()
         startupVisibilityOwner = null
         val selected = accountSessions?.routingContext()
         val transport = accountSessions?.transportRoutingContext()
@@ -720,7 +736,7 @@ class SessionsViewModel @Inject constructor(
             val sending = runtimeStore.activeSendsOnDevice(transport.deviceId)
             if (sending.isNotEmpty()) {
                 // The list's REST request already carries the selected Mac and can proceed.
-                refresh()
+                enqueueRefresh(automatic = true)
                 viewModelScope.launch {
                     sending.forEach { it.join() }
                     if (accountSessions.transportRoutingContext() == transport &&
@@ -734,8 +750,8 @@ class SessionsViewModel @Inject constructor(
             }
         }
         restoreSelectedRoute()
-        if (!reuseStartupList) refresh()
-        // `refresh()` only re-reads the session list. The strip above it is built from the cron
+        if (!reuseStartupList) enqueueRefresh(automatic = true)
+        // Refreshing only re-reads the session list. The strip above it is built from the cron
         // jobs and channels, so it has to be re-read here too: handling a job on the 定时任务
         // page and coming back used to leave the strip announcing the count from app start
         // (HG-149). CronScreen already reloads on every resume for the same reason.
@@ -745,8 +761,9 @@ class SessionsViewModel @Inject constructor(
     private fun displayedSessions(scope: String): List<Session> =
         if (displayedScope == scope) _state.value.sessions else sessions.cachedAllProfiles()
 
-    private suspend fun refreshOnce() {
-        val scope = roleFilterScope()
+    private suspend fun refreshOnce(automatic: Boolean = true) {
+        val owner = listOwner()
+        val scope = owner.first
         val rows = displayedSessions(scope)
         displayedScope = scope
         // The blocking skeleton is only for the first load in this scope.
@@ -756,35 +773,29 @@ class SessionsViewModel @Inject constructor(
             error = null,
             unauthorized = false,
         )
+        val observer = com.hermes.client.data.repository.SessionChangeObserver { _changedScope.value = scope }
         try {
-            val observer = com.hermes.client.data.repository.SessionChangeObserver { _changedScope.value = scope }
             val list = kotlinx.coroutines.withContext(observer) { sessions.listAllProfiles() }
-            if (roleFilterScope() != scope) return
-            _state.value = _state.value.copy(
-                sessions = list,
-                loading = false,
-                error = null,
-                unauthorized = false,
-            )
+            if (listOwner() != owner) return
+            feedback.reset()
+            _state.value = _state.value.copy(sessions = list, loading = false, error = null, unauthorized = false)
             accountSessions?.routingContext()?.let { runtimeStore.reconcileSendListFeedback(it, list) }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (e: HermesApiException) {
-            if (roleFilterScope() != scope) return
-            if (e.code == 401) {
-                _state.value = SessionsUiState(unauthorized = true)
-            } else {
-                _state.value = _state.value.copy(
-                    loading = false,
-                    error = AppError(AppErrorCode.RPC_FAILED, retryable = true, technicalCause = e.message, stage = "sessions_load"),
-                )
-            }
         } catch (e: Exception) {
-            if (roleFilterScope() != scope) return
-            _state.value = _state.value.copy(
-                loading = false,
-                error = AppError(AppErrorCode.RPC_FAILED, retryable = true, technicalCause = e.message, stage = "sessions_load"),
-            )
+            if (listOwner() != owner) return
+            if (e is HermesApiException && e.code == 401) {
+                feedback.reset()
+                _state.value = SessionsUiState(unauthorized = true)
+                return
+            }
+            val error = sessionListFailure(e)
+            _state.value = _state.value.copy(loading = false, error = error)
+            if (_state.value.sessions.isEmpty()) {
+                feedback.reset()
+            } else if (feedback.shouldNotify(owner, observer.readId, error.code, automatic)) {
+                notices.tryEmit(Notice(owner, observer.readId, error))
+            }
         } finally {
             if (_changedScope.value == scope) _changedScope.value = null
         }
@@ -825,9 +836,9 @@ class SessionsViewModel @Inject constructor(
     /** Refreshes the Chats list while the warm-start gate is up. Both segments read it. */
     suspend fun recoverForForeground(): Boolean {
         restoreSelectedRoute()
-        val scope = roleFilterScope()
+        val owner = listOwner()
         trackListRefresh { refreshOnce() }
-        return roleFilterScope() == scope && !_state.value.unauthorized && _state.value.error == null
+        return listOwner() == owner && !_state.value.unauthorized && _state.value.error == null
     }
 
     /** Warm-start recovery for the Projects page. */
@@ -895,11 +906,11 @@ class SessionsViewModel @Inject constructor(
         eventRefreshJob?.cancel()
         eventRefreshJob = viewModelScope.launch {
             delay(EVENT_REFRESH_DEBOUNCE_MS)
-            refresh()
+            enqueueRefresh(automatic = true)
             if (!burstNeedsSettle) return@launch
             delay(EVENT_SETTLE_REFRESH_MS - EVENT_REFRESH_DEBOUNCE_MS)
             burstNeedsSettle = false
-            refresh()
+            enqueueRefresh(automatic = true)
         }
     }
 
@@ -1088,10 +1099,11 @@ class SessionsViewModel @Inject constructor(
 
     /** Background checks do not trigger runtime probes or replace a warm list with a spinner. */
     suspend fun checkPins(bots: Boolean): Boolean {
-        val scope = roleFilterScope()
+        val owner = listOwner()
         return try {
             val rows = if (bots) sessions.botSessions() else sessions.listAllProfiles()
-            if (scope != roleFilterScope()) return false
+            if (owner != listOwner()) return false
+            if (!bots) feedback.reset()
             val state = _state.value
             _state.value = if (bots) state.copy(botSessions = rows, botError = null)
                 else state.copy(sessions = rows, error = null)

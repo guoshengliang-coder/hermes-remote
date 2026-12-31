@@ -139,6 +139,13 @@ descriptor, so a renamed `@SerialName` fails the build rather than silently dese
 
 ### 1b. Message wire fields (`GET /api/sessions/{id}/messages`)
 
+HG-300: Hermes 750c82d8c6 (`agent/message_sanitization.py`, `persistence/conversation/messages.py`
+and `hermes_cli/web_routers/sessions.py`) can close a tool chain with an empty hidden assistant
+row. Android reads optional `finish_reason=interrupted` or boolean `display_metadata.interrupted`
+as a stop marker. It keeps the marker out of the answer body and never renders the hidden payload.
+An observer transition to idle alone cannot distinguish this case from success. Older servers
+can omit both fields. Tool activity or missing text alone does not establish interruption.
+
 The endpoint returns rows straight out of Hermes' SQLite `messages` table —
 `hermes_state_messages.py` `_row_to_message_dict` is `dict(row)`, and the router passes the list
 through untouched — so **every column is a wire field under its column name**.

@@ -611,6 +611,15 @@ internal fun parseIsoTimestampMillis(raw: String): Long? = runCatching {
  * comes back with the same output, exit code and duration the live tool.complete event carried.
  */
 fun MessageDto.toDomain(toolResults: Map<String, MessageDto> = emptyMap()): ChatMessage {
+    val assistant = role.equals("assistant", ignoreCase = true)
+    val stopped = assistant && (finishReason == "interrupted" ||
+        displayMetadata?.get("interrupted") == JsonPrimitive(true))
+    // Preserve the row identity for pagination, never the hidden payload.
+    if (assistant && displayKind == "hidden") return ChatMessage(
+        id = id?.toString() ?: "m-${hashCode()}", role = Role.ASSISTANT, text = "",
+        serverId = id?.toLong(), timestamp = messageTimestampMillis(timestamp, createdAt),
+        displayKind = displayKind, interrupted = stopped, finishReason = finishReason,
+    )
     val parsed = parseMessageContent((displayContent ?: content).orEmpty(), userHistory = role.equals("user", ignoreCase = true))
     val direct = if (role.equals("assistant", ignoreCase = true) && (parsed.images.isNotEmpty() || parsed.files.isNotEmpty()))
         parseMessageContent(com.hermes.client.ui.chat.assistantDeliveryText((displayContent ?: content).orEmpty())) else null
@@ -644,6 +653,8 @@ fun MessageDto.toDomain(toolResults: Map<String, MessageDto> = emptyMap()): Chat
         thinkingSource = thinkingSource,
         thinkingParts = if (thinkingText.isNotBlank()) listOf(HistoryThinkingPart(thinkingText, thinkingSource)) else emptyList(),
         tools = if (role.equals("assistant", ignoreCase = true)) historyToolCalls(toolResults) else emptyList(),
+        interrupted = stopped,
+        finishReason = finishReason,
         displayKind = displayKind?.ifBlank { null },
         displayTaskCount = displayMetadata?.intOrNull("task_count"),
         displayFailedCount = displayMetadata?.intOrNull("failed_count"),
@@ -679,7 +690,8 @@ private fun MessageDto.historyToolCalls(toolResults: Map<String, MessageDto>): L
         val id = (call["id"] as? JsonPrimitive)?.contentOrNull?.ifBlank { null } ?: "h-tool-$index"
         val arguments = (function["arguments"] as? JsonPrimitive)?.contentOrNull
         val argumentsObject = arguments?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() } as? JsonObject
-        val rawResult = toolResults[id]?.content?.takeIf { it.isNotBlank() }
+        val result = toolResults[id]?.takeUnless { it.displayKind == "hidden" }
+        val rawResult = result?.content?.takeIf { it.isNotBlank() }
         val resultMeta = rawResult?.let(::parseToolPayloadMeta)
         ToolCall(
             id = id,
@@ -690,7 +702,7 @@ private fun MessageDto.historyToolCalls(toolResults: Map<String, MessageDto>): L
             exitCode = resultMeta?.exitCode,
             durationMs = resultMeta?.durationMs,
             todos = resultMeta?.todos.orEmpty(),
-            historySource = toolResults[id]?.takeIf { "content" in it.historyPreview?.fields.orEmpty() }?.historyLocator(),
+            historySource = result?.takeIf { "content" in it.historyPreview?.fields.orEmpty() }?.historyLocator(),
         )
     }
 }
@@ -750,7 +762,7 @@ fun LaneDto.toDomain() = ProjectLane(
  */
 fun ChatMessage.isRenderable(): Boolean =
     text.isNotBlank() || images.isNotEmpty() || files.isNotEmpty() ||
-        tools.isNotEmpty() || thinking.isNotBlank() || displayKind != null
+        tools.isNotEmpty() || thinking.isNotBlank() || displayKind != null || interrupted
 
 fun ProjectRowDto.toDomain() = ProjectRecord(
     id = id,

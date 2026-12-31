@@ -1,3 +1,7 @@
+HG-301 keeps readable chats during transient automatic refresh failures. Only a second
+independent failure of the same kind triggers a one-time notice. Successful reads reset it.
+Explicit retries still report failures immediately, using known connection codes.
+
 HG-297 keeps parsed, settled Markdown blocks in a bounded cache for the mounted chat.
 It prepares nearby replies without rendering them and compensates for late text growth when
 scrolling toward newer messages. Cached text is measured again at the current width and font scale.
@@ -1359,6 +1363,12 @@ Freezing a new built-in default happens in a later release, after the user suppl
   the in-app language setting.
 
 ## Conversation entry
+
+HG-300 reconciles an observer-only completion with the latest history. While the outcome is
+pending, the unread list row shows Syncing and a readable conversation shows its progress line
+after 250 ms. An interrupted turn keeps visible steps and partial text with a single stop note.
+The existing bounded reads end in HR-SYNC-001 with manual refresh if no answer or interruption
+can be confirmed. Refresh never resubmits a prompt. See docs/ANDROID_SMOKE.md for device checks.
 
 HG-220 lets a preparing message be withdrawn into the composer with its text and attachments.
 Once a prompt or remote attachment staging RPC has started, the original bubble remains until

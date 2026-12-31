@@ -14,6 +14,10 @@ import com.hermes.client.domain.Role
 import com.hermes.client.ui.localization.AppLanguage
 import com.hermes.client.ui.localization.LocalAppLanguage
 import com.hermes.client.ui.theme.HermesTheme
+import androidx.compose.ui.test.onRoot
+import com.github.takahirom.roborazzi.captureRoboImage
+import com.github.takahirom.roborazzi.RoborazziOptions
+import com.github.takahirom.roborazzi.RoborazziTaskType
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,6 +30,39 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-420dpi")
 class ChatPresentationContinuityTest {
     @get:Rule val compose = createComposeRule()
+
+    @OptIn(com.github.takahirom.roborazzi.ExperimentalRoborazziApi::class)
+    @Test fun hiddenEndShowsOneInterruptionAndKeepsPartialAnswer() {
+        val rows = listOf(
+            ChatMessage("u", Role.USER, "问题"),
+            ChatMessage("a", Role.ASSISTANT, "已有回复"),
+            ChatMessage("end", Role.ASSISTANT, "private", serverId = 3, interrupted = true, displayKind = "hidden"),
+        )
+        val state = mutableStateOf(ChatUiState(messages = rows.take(2), historyLoaded = true, replySync = ReplySync.CHECKING))
+        compose.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.ZH) {
+                HermesTheme(darkTheme = true) {
+                    androidx.compose.material3.Surface {
+                        ChatMessageList(state = state.value, sessionId = "interruption")
+                    }
+                }
+            }
+        }
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag("top-progress-line").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onAllNodesWithTag("top-progress-line").assertCountEquals(1)
+        state.value = state.value.copy(replySync = ReplySync.INCOMPLETE)
+        compose.onNodeWithText("HR-SYNC-001", substring = true).assertIsDisplayed()
+        state.value = state.value.copy(messages = rows, replySync = null)
+        compose.mainClock.advanceTimeBy(600)
+        compose.onAllNodesWithTag("top-progress-line").assertCountEquals(0)
+        compose.onNodeWithText("已有回复").assertIsDisplayed()
+        compose.onAllNodesWithText("private").assertCountEquals(0)
+        compose.onNodeWithText("本轮已中断 (HR-SYNC-002)").assertIsDisplayed()
+        compose.onRoot().captureRoboImage("build/outputs/hg300-interrupted.png",
+            roborazziOptions = RoborazziOptions(taskType = RoborazziTaskType.Record))
+    }
 
     @Test fun completingVisibleStreamDoesNotRaiseColdOpenSkeleton() {
         val state = mutableStateOf(

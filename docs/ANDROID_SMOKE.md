@@ -1,5 +1,11 @@
 # Android 待设备验证清单
 
+## HG-300 未读结果与历史核对（待真机）
+
+1. 在测试会话发起多次工具调用，退后台后从另一端中断。回前台核对未读行先同步、再显示中断，进入后保留可见过程和部分正文，仅一次中断提示。退出重进、杀进程恢复、切换同名会话都不重复置未读。
+2. 让历史先返回工具行，再补最终文本或附件。进度线延迟 250ms，不遮挡原文，不影响阅读位置。普通无变化刷新不亮。只给工具行直到重试耗尽，检查 HR-SYNC-001 和手动重试，不重发。
+3. 验证旧端缺少字段、流式完成、本机停止、历史分页、断线重连，以及新问题先于旧回包到达。检查中文、英文、浅深色、大字、搜索、复制、分享与产物，不包含隐藏行载荷。
+
 ## HG-298 流式阅读
 
 1. 在同一真机以相同手势对照暂停与持续追加的长回复。自动跟随时逐帧核对正文、外层和尾部，不闪空或突然整段上跳。
@@ -1350,6 +1356,13 @@ must work. No unverified download task should appear. Restore connectivity and
 check progress returns for the matching Mac only. Repeat while changing account,
 changing Mac, leaving the screen and revoking the login. Check that no stale task
 appears, transfers still require authorization and no prompt is resubmitted.
+
+### HG-301 会话列表短暂失败
+
+在 HONOR Android 17 双栏和单栏已有会话时，用测试环境依次返回成功、502 HR-CONN-006、成功。
+检查列表位置和待发内容保留，底部无提示。连续独立失败三次只在第二次提示一次，显示 Mac 上的
+Hermes 无响应和正确编号。检查中英文、切回会话、离开重进、旋转、换 Mac 不重放，恢复后重新计数。
+无内容时保留错误页和重试，主动刷新失败立即反馈，401 走登录。确认未增加请求。
 
 ### HG-283
 
