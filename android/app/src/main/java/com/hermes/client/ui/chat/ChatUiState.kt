@@ -370,6 +370,15 @@ internal fun ChatMessage.organizedForDisplay(): ChatMessage {
     )
 }
 
+// A hidden assistant can close an interrupted tool chain. Only its status is public.
+// Sanitize again here because live-field inheritance can attach tools to a stored row.
+private fun ChatMessage.presentationRow(): ChatMessage? {
+    if (role != Role.ASSISTANT || displayKind != "hidden") return this
+    if (!interrupted) return null
+    return ChatMessage(id, Role.ASSISTANT, "", timestamp = timestamp, serverId = serverId,
+        interrupted = true, finishReason = finishReason)
+}
+
 /**
  * Hermes may persist one user turn as several adjacent assistant records (typically one around
  * each tool call). Consumer chat UIs present those records as one answer: otherwise every small
@@ -382,7 +391,7 @@ internal fun ChatMessage.organizedForDisplay(): ChatMessage {
 internal fun List<ChatMessage>.organizedConversationTurns(): List<ChatMessage> {
     val turns = mutableListOf<ChatMessage>()
     for (raw in this) {
-        val message = raw.organizedForDisplay()
+        val message = raw.presentationRow()?.organizedForDisplay() ?: continue
         val previous = turns.lastOrNull()
         if (message.role != Role.ASSISTANT || previous?.role != Role.ASSISTANT) {
             turns += message
@@ -406,6 +415,7 @@ internal fun List<ChatMessage>.latestAssistantTurnSource(): ChatMessage? {
     return asSequence()
         .drop(latestUser + 1)
         .filter { it.role == Role.ASSISTANT }
+        .mapNotNull { it.presentationRow() }
         .reduceOrNull(::mergeAssistantTurns)
 }
 
@@ -995,6 +1005,8 @@ fun ChatUiState.withServerRequestCancelled(requestId: String?): ChatUiState {
     )
 }
 
+enum class ReplySync { CHECKING, INCOMPLETE }
+
 data class ChatUiState(
     val messages: List<ChatMessage> = emptyList(),
     val backgroundProcesses: List<com.hermes.client.data.repository.BackgroundProcess> = emptyList(),
@@ -1025,6 +1037,7 @@ data class ChatUiState(
     // Observation only. Never used to enable stop, queue a prompt or publish notifications.
     val remoteRunning: Boolean = false,
     val historyError: String? = null,
+    val replySync: ReplySync? = null,
 ) {
     companion object {
         // historyLoading = true: the pre-open frame of a freshly composed chat screen must show

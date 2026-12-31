@@ -1858,6 +1858,7 @@ fun ChatScreen(
                         searchOpen = searchOpen,
                         olderHistory = olderHistory,
                         historyChanged = historyChanged,
+                        onRetryReply = { vm.refreshCurrentConversation() },
                         onLoadOlder = { vm.loadOlderHistory() },
                         onRetryOlder = { vm.retryOlderHistory() },
                         onPromptListOpened = { vm.loadEntireHistoryInBackground() },

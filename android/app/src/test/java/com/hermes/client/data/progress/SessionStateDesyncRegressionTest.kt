@@ -11,6 +11,7 @@ import com.hermes.client.data.repository.ProfileManager
 import com.hermes.client.data.repository.SessionRepository
 import com.hermes.client.domain.ChatMessage
 import com.hermes.client.domain.Role
+import com.hermes.client.ui.chat.ReplySync
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -57,6 +58,155 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SessionStateDesyncRegressionTest : SessionRuntimeTest() {
+
+    @Test fun historyBeforeDelayedCompletionAcceptsTheSameServerRow() = runTest {
+        val sessions = mockk<SessionRepository>()
+        val rows = listOf(ChatMessage("u", Role.USER, "question", serverId = 1L),
+            ChatMessage("a", Role.ASSISTANT, "answer", serverId = 2L))
+        coEvery { sessions.history("s1", "personal") } returns rows
+        val (store) = fixture(sessions)
+        val key = store.register("s1", "personal")
+        store.acceptHistory(key, rows, 0)
+        store.applyObservedLifecycle(lifecycle("run.completed", "s1"))
+        advanceTimeBy(20_000)
+        coVerify(exactly = 1) { sessions.history("s1", "personal") }
+        assertEquals(null, store.runtimes.value.getValue(key).chat.replySync)
+    }
+
+    @Test fun waitingWithoutStartDoesNotReusePreviousAnswer() = runTest {
+        val sessions = mockk<SessionRepository>()
+        val old = listOf(ChatMessage("u", Role.USER, "first", serverId = 1L),
+            ChatMessage("a", Role.ASSISTANT, "old", serverId = 2L))
+        val latest = old + ChatMessage("u2", Role.USER, "second", serverId = 3L) +
+            ChatMessage("a2", Role.ASSISTANT, "", serverId = 4L, interrupted = true, displayKind = "hidden")
+        coEvery { sessions.history("s1", "personal") } returnsMany listOf(old, latest)
+        val (store) = fixture(sessions)
+        val key = store.register("s1", "personal")
+        store.acceptHistory(key, old, 0)
+        store.applyObservedLifecycle(lifecycle("run.waiting", "s1"))
+        store.applyObservedLifecycle(lifecycle("run.completed", "s1"))
+        advanceTimeBy(500)
+        assertEquals(ReplySync.CHECKING, store.runtimes.value.getValue(key).chat.replySync)
+        advanceTimeBy(2000)
+        assertEquals(SessionRunPhase.INTERRUPTED, store.runtimes.value.getValue(key).phase)
+    }
+
+    @Test fun toolOnlyReadBeforeInterruptionCannotErasePartialText() = runTest {
+        val sessions = mockk<SessionRepository>()
+        val interim = listOf(ChatMessage("u", Role.USER, "question", serverId = 1L),
+            ChatMessage("a", Role.ASSISTANT, "", thinking = "step", finishReason = "tool_calls", serverId = 2L))
+        val end = ChatMessage("b", Role.ASSISTANT, "", interrupted = true, displayKind = "hidden", serverId = 3L)
+        coEvery { sessions.history("s1", "personal") } returnsMany listOf(interim, interim + end)
+        val (store, events) = fixture(sessions)
+        val key = store.register("s1", "personal")
+        store.beginPrompt(key, "question")
+        events.emit(event("message.start", "s1"))
+        events.emit(event("message.delta", "s1", "partial"))
+        runCurrent()
+        store.applyObservedLifecycle(lifecycle("run.completed", "s1"))
+        advanceTimeBy(500)
+        assertEquals("partial", store.runtimes.value.getValue(key).chat.messages.last().text)
+        advanceTimeBy(2000)
+        val done = store.runtimes.value.getValue(key)
+        assertEquals(SessionRunPhase.INTERRUPTED, done.phase)
+        assertEquals("partial", done.chat.messages.last().text)
+        assertEquals("step", done.chat.messages[1].thinking)
+    }
+
+    @Test fun idleInfoBeforeCompletionKeepsVisibleDeltaOnEmptyInterruption() = runTest {
+        val sessions = mockk<SessionRepository>()
+        val rows = listOf(ChatMessage("u", Role.USER, "question", serverId = 1L),
+            ChatMessage("a", Role.ASSISTANT, "", interrupted = true, displayKind = "hidden", serverId = 2L))
+        coEvery { sessions.history("s1", "personal") } returns rows
+        val (store, events) = fixture(sessions)
+        val key = store.register("s1", "personal")
+        store.beginPrompt(key, "question")
+        events.emit(event("message.start", "s1"))
+        events.emit(event("message.delta", "s1", "partial"))
+        events.emit(event("session.info", "s1", running = false))
+        runCurrent()
+        store.applyObservedLifecycle(lifecycle("run.completed", "s1"))
+        advanceTimeBy(2000)
+        val done = store.runtimes.value.getValue(key)
+        assertEquals(SessionRunPhase.INTERRUPTED, done.phase)
+        assertEquals("partial", done.chat.messages.last().text)
+        assertTrue(done.chat.messages.last().interrupted)
+        store.acceptManualHistory(key, rows)
+        assertEquals("partial", store.runtimes.value.getValue(key).chat.messages.last().text)
+    }
+
+    @Test fun oldAnswerCannotResolveANewerObservedRun() = runTest {
+        val sessions = mockk<SessionRepository>()
+        val old = listOf(ChatMessage("u", Role.USER, "previous"),
+            ChatMessage("a", Role.ASSISTANT, "earlier", timestamp = 1000L))
+        val latest = old + ChatMessage("u2", Role.USER, "new") +
+            ChatMessage("a2", Role.ASSISTANT, "answer", finishReason = "stop")
+        coEvery { sessions.history("s1", "personal") } returnsMany listOf(old, latest)
+        val (store) = fixture(sessions)
+        val key = store.register("s1", "personal")
+        store.applyObservedLifecycle(lifecycle("run.started", "s1"))
+        store.applyObservedLifecycle(lifecycle("run.completed", "s1"))
+        advanceTimeBy(500)
+        assertEquals(ReplySync.CHECKING, store.runtimes.value.getValue(key).chat.replySync)
+        advanceTimeBy(2000)
+        val done = store.runtimes.value.getValue(key)
+        assertEquals(null, done.chat.replySync)
+        assertEquals("answer", done.chat.messages.last().text)
+        assertEquals(SessionRunPhase.COMPLETED_UNREAD, done.phase)
+    }
+
+    @Test fun newerPromptCancelsTheOldReplyCheck() = runTest {
+        val sessions = mockk<SessionRepository>()
+        val (store) = fixture(sessions)
+        val key = store.register("s1", "personal")
+        store.applyObservedLifecycle(lifecycle("run.completed", "s1"))
+        store.beginPrompt(key, "new prompt")
+        advanceTimeBy(500)
+        val runtime = store.runtimes.value.getValue(key)
+        assertEquals(null, runtime.chat.replySync)
+        assertTrue(runtime.phase.isActive)
+        coVerify(exactly = 0) { sessions.history("s1", "personal") }
+    }
+
+    @Test fun observedCompletionWaitsForAnInterruptedTail() = runTest {
+        val sessions = mockk<SessionRepository>()
+        val prompt = ChatMessage("u", Role.USER, "question")
+        val tool = ChatMessage("a", Role.ASSISTANT, "", thinking = "step", finishReason = "tool_calls")
+        val end = ChatMessage("b", Role.ASSISTANT, "", interrupted = true, displayKind = "hidden")
+        coEvery { sessions.history("s1", "personal") } returnsMany listOf(
+            listOf(prompt, tool), listOf(prompt, tool, end),
+        )
+        val (store) = fixture(sessions)
+        val key = store.register("s1", "personal")
+        store.applyObservedLifecycle(lifecycle("run.waiting", "s1"))
+        store.applyObservedLifecycle(lifecycle("run.completed", "s1"))
+        advanceTimeBy(500)
+        assertEquals(ReplySync.CHECKING, store.runtimes.value.getValue(key).chat.replySync)
+        advanceTimeBy(20_000)
+        val done = store.runtimes.value.getValue(key)
+        assertEquals(SessionRunPhase.INTERRUPTED, done.phase)
+        assertEquals(null, done.chat.replySync)
+        assertFalse(done.chat.isGenerating)
+        coVerify(exactly = 2) { sessions.history("s1", "personal") }
+        store.markRead(key)
+        assertEquals(SessionRunPhase.IDLE, store.runtimes.value.getValue(key).phase)
+    }
+
+    @Test fun unconfirmedTailStopsThenManualReadRecoversWithoutResurrectingUnread() = runTest {
+        val sessions = mockk<SessionRepository>()
+        val prompt = ChatMessage("u", Role.USER, "question")
+        coEvery { sessions.history("s1", "personal") } returns listOf(prompt)
+        val (store) = fixture(sessions)
+        val key = store.register("s1", "personal")
+        store.applyObservedLifecycle(lifecycle("run.completed", "s1"))
+        store.markRead(key)
+        advanceTimeBy(20_000)
+        coVerify(exactly = 4) { sessions.history("s1", "personal") }
+        assertEquals(ReplySync.INCOMPLETE, store.runtimes.value.getValue(key).chat.replySync)
+        store.acceptManualHistory(key, listOf(prompt, ChatMessage("a", Role.ASSISTANT, "answer")))
+        assertEquals(null, store.runtimes.value.getValue(key).chat.replySync)
+        assertEquals(SessionRunPhase.IDLE, store.runtimes.value.getValue(key).phase)
+    }
 
     /** HG-155: a late WebSocket delta from the completed turn must not restart its clock. */
     @Test fun observedCompletionOutranksLateProgressForTheSameTurn() = runTest {

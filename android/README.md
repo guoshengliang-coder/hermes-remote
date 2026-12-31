@@ -1364,6 +1364,12 @@ Freezing a new built-in default happens in a later release, after the user suppl
 
 ## Conversation entry
 
+HG-300 reconciles an observer-only completion with the latest history. While the outcome is
+pending, the unread list row shows Syncing and a readable conversation shows its progress line
+after 250 ms. An interrupted turn keeps visible steps and partial text with a single stop note.
+The existing bounded reads end in HR-SYNC-001 with manual refresh if no answer or interruption
+can be confirmed. Refresh never resubmits a prompt. See docs/ANDROID_SMOKE.md for device checks.
+
 HG-220 lets a preparing message be withdrawn into the composer with its text and attachments.
 Once a prompt or remote attachment staging RPC has started, the original bubble remains until
 delivery is reconciled; withdrawal does not imply that an ambiguous request was never accepted.

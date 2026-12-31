@@ -132,6 +132,7 @@ data class ChatMessage(
     val isStreaming: Boolean = false,
     val isError: Boolean = false,
     val interrupted: Boolean = false,
+    val finishReason: String? = null,
     // Server timeline marker (display_kind) for injected turns; null for real conversation turns.
     val displayKind: String? = null,
     // From display_metadata of async_delegation_complete: how many subtasks ran / failed.

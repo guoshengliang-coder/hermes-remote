@@ -52,6 +52,9 @@ data class SessionPhaseRecord(
     val todoDone: Int = 0,
     val todoTotal: Int = 0,
     val clarify: PersistedClarify? = null,
+    val needsReplyCheck: Boolean = false,
+    val observedStart: Long? = null,
+    val previousReplyId: Long? = null,
 )
 
 const val PHASE_RECORD_VERSION = 1
