@@ -96,6 +96,21 @@ import com.hermes.client.ui.components.SectionHeader
 import com.hermes.client.ui.components.SectionTone
 import kotlinx.coroutines.launch
 
+/** A notice belongs only to the visible list, never to its next composition. */
+@Composable
+internal fun SessionRefreshNotices(
+    notices: kotlinx.coroutines.flow.Flow<Pair<ListOwner, AppError>>,
+    show: (ListOwner, AppError) -> Unit,
+) {
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val currentShow by androidx.compose.runtime.rememberUpdatedState(show)
+    LaunchedEffect(lifecycle, notices) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            notices.collect { (owner, error) -> currentShow(owner, error) }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SessionsScreen(
@@ -178,9 +193,11 @@ fun SessionsScreen(
     }
     val changedScope by vm.changedScope.collectAsStateWithLifecycle()
     val refreshing = refreshScope in refreshingScopes && changedScope == refreshScope && viewMode == ViewMode.SESSIONS
-    LaunchedEffect(state.error, viewMode) {
-        if (state.sessions.isNotEmpty() && viewMode == ViewMode.SESSIONS) state.error?.let {
-            Toast.makeText(context, it.localizedMessage(language), Toast.LENGTH_LONG).show()
+    if (state.sessions.isNotEmpty() && viewMode == ViewMode.SESSIONS) {
+        SessionRefreshNotices(vm.refreshNotices) { owner, error ->
+            if (owner == vm.listOwner() && vm.state.value.error == error) {
+                Toast.makeText(context, error.localizedMessage(language), Toast.LENGTH_LONG).show()
+            }
         }
     }
     val showRefreshProgress = com.hermes.client.ui.components.showSessionUpdate(refreshScope, refreshing)

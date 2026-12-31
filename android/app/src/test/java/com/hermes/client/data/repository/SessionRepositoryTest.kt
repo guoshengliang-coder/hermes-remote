@@ -230,8 +230,11 @@ class SessionRepositoryTest {
             ProfileSessionsDto(sessions = listOf(dto("keep-tui", "tui", 5)))
         }
 
-        val first = async(Dispatchers.Unconfined) { repo.listAllProfiles() }
-        val second = async(Dispatchers.Unconfined) { repo.listAllProfiles() }
+        val a = SessionChangeObserver {}
+        val b = SessionChangeObserver {}
+        val first = async(Dispatchers.Unconfined + a) { repo.listAllProfiles() }
+        val second = async(Dispatchers.Unconfined + b) { repo.listAllProfiles() }
+        assertTrue(a.readId === b.readId)
         assertEquals(1, calls)
 
         release.complete(Unit)

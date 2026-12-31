@@ -1351,6 +1351,13 @@ check progress returns for the matching Mac only. Repeat while changing account,
 changing Mac, leaving the screen and revoking the login. Check that no stale task
 appears, transfers still require authorization and no prompt is resubmitted.
 
+### HG-301 会话列表短暂失败
+
+在 HONOR Android 17 双栏和单栏已有会话时，用测试环境依次返回成功、502 HR-CONN-006、成功。
+检查列表位置和待发内容保留，底部无提示。连续独立失败三次只在第二次提示一次，显示 Mac 上的
+Hermes 无响应和正确编号。检查中英文、切回会话、离开重进、旋转、换 Mac 不重放，恢复后重新计数。
+无内容时保留错误页和重试，主动刷新失败立即反馈，401 走登录。确认未增加请求。
+
 ### HG-283
 
 - 普通列表（含已载入的空列表）和聊天已有缓存时，注入 3 秒无变化响应，应一直可读、无蓝条。确认变化后再延迟正文 1 秒，应在确认后约 250ms 显示一次顶部细线，结束即消失。快速变化不闪。检查切换、补读、失败、重试、手动刷新、冷开、上翻、关闭动画及 TalkBack。
