@@ -27,6 +27,7 @@ import com.hermes.client.data.repository.SUBAGENT_STATUS_EVENTS
 import com.hermes.client.data.repository.reconcileSubagents
 import com.hermes.client.data.repository.withoutCompletedSubagents
 import com.hermes.client.data.auth.AccountSessionManager
+import com.hermes.client.ui.chat.ReplySync
 import com.hermes.client.domain.ChatMessage
 import com.hermes.client.domain.DeliveryState
 import com.hermes.client.domain.ImageTransferState
@@ -160,6 +161,9 @@ data class SessionRuntime(
      * meaningful while [phase] is RECONNECTING and cleared by [normalized] otherwise.
      */
     val phaseBeforeReconnect: SessionRunPhase? = null,
+    // Only compare server-stamped history against a server-stamped start, never the phone clock.
+    val observedStart: Long? = null,
+    val previousReplyId: Long? = null,
 ) {
     val hasRunningProcesses: Boolean get() = chat.backgroundProcesses.any { it.running }
     val hasRunningSubagents: Boolean get() = chat.subagents.any { it.active }
@@ -193,6 +197,8 @@ internal fun SessionRuntime.normalized(): SessionRuntime {
     }
     return copy(
         chat = chat.copy(
+            replySync = if (active || phase == SessionRunPhase.FAILED || phase == SessionRunPhase.INTERRUPTED)
+                null else chat.replySync,
             remoteRunning = !active && chat.remoteRunning,
             isGenerating = active,
             runStartedAt = if (active) runStartedAt else null,
@@ -551,6 +557,9 @@ class SessionRuntimeStore(
             profile = key.profile,
             deviceId = key.deviceId,
             phase = phase.name,
+            needsReplyCheck = chat.replySync != null,
+            observedStart = observedStart,
+            previousReplyId = previousReplyId,
             phaseBeforeReconnect = phaseBeforeReconnect?.name,
             occurredAt = occurredAt,
             lastEventAt = lastEventAt / 60_000L * 60_000L,
@@ -655,7 +664,13 @@ class SessionRuntimeStore(
         return copy(
             phase = phase,
             phaseBeforeReconnect = held,
-            chat = chat.copy(pendingClarify = clarify),
+            observedStart = record.observedStart,
+            previousReplyId = record.previousReplyId,
+            chat = chat.copy(
+                pendingClarify = clarify,
+                // No running job survives process death. Recheck on the next open.
+                replySync = if (record.needsReplyCheck) ReplySync.INCOMPLETE else null,
+            ),
             occurredAt = record.occurredAt,
             // Restoring the stored value, not now(): renewing the lease on every cold start would
             // make the staleness cap unreachable and a dead run immortal.
@@ -1059,8 +1074,9 @@ class SessionRuntimeStore(
         cause: String = "session.access",
     ) {
         val running = access.running ?: return
+        val settling = !running && _runtimes.value[key]?.phase?.isActive == true
         if (running) observedTerminalFence.remove(key)
-        else if (_runtimes.value[key]?.phase?.isActive == true) observedTerminalFence.add(key)
+        else if (settling) observedTerminalFence.add(key)
         updateRuntime(key, cause = cause) { runtime ->
             val wasActive = runtime.phase.isActive
             val nextPhase = if (running) {
@@ -1079,6 +1095,7 @@ class SessionRuntimeStore(
             val now = clock()
             runtime.copy(
                 phase = nextPhase,
+                chat = if (!running && wasActive) runtime.chat.awaitReply() else runtime.chat,
                 toolName = if (running) runtime.toolName else null,
                 startedLocally = if (running) runtime.startedLocally else false,
                 runStartedAt = when {
@@ -1091,7 +1108,13 @@ class SessionRuntimeStore(
                 occurredAt = if (running != wasActive) now else runtime.occurredAt,
             )
         }
+        if (settling) _runtimes.value[key]?.takeIf { it.chat.replySync == ReplySync.CHECKING }?.let {
+            scheduleHistoryReconciliation(key, expectationFor(it).copy(lastAssistantText = ""))
+        }
     }
+
+    private fun ChatUiState.awaitReply() =
+        if (sessionRepository == null) this else copy(replySync = ReplySync.CHECKING)
 
     private suspend fun inspectAccess(key: SessionRuntimeKey, liveHandle: String?): SessionAccess? =
         try {
@@ -1254,6 +1277,8 @@ class SessionRuntimeStore(
             }
             runtime.copy(
                 phase = nextPhase,
+                chat = if (status == ActiveSessionStatus.IDLE && runtime.phase.isActive)
+                    runtime.chat.awaitReply() else runtime.chat,
                 toolName = if (status == ActiveSessionStatus.IDLE) null else runtime.toolName,
                 startedLocally = if (status == ActiveSessionStatus.IDLE) false else runtime.startedLocally,
                 runStartedAt = if (nextPhase.isActive) runtime.runStartedAt ?: now else null,
@@ -1666,6 +1691,45 @@ class SessionRuntimeStore(
     private fun SessionRuntime.withoutUnsentLocalTurns(): SessionRuntime =
         copy(chat = chat.copy(messages = chat.messages.filterNot { it.isUnsentLocalTurn() }))
 
+    // The observer only knows that work stopped. Resolve its provisional verdict from
+    // the accepted tail, never from an older page, the disk cache or a local unsent turn.
+    private fun SessionRuntime.withReplyVerdict(snapshot: List<ChatMessage>): SessionRuntime {
+        if (chat.replySync == null || phase.isActive) return this
+        val user = snapshot.indexOfLast { it.role == Role.USER && it.displayKind == null }
+        val index = snapshot.indexOfLast { it.role == Role.ASSISTANT &&
+            (it.interrupted || it.displayKind == null) }
+        if (index <= user) return this
+        val row = snapshot[index]
+        if (row.isStreaming || row.isError || (previousReplyId != null && row.serverId == previousReplyId)) return this
+        if (observedStart != null && row.timestamp != null && row.timestamp < observedStart - 1_000L) return this
+        val delivered = row.text.isNotBlank() ||
+            row.images.any { row.deliveredImageIds?.contains(it.id) != false } ||
+            row.files.any { row.deliveredFileIds?.contains(it.id) != false }
+        if (!row.interrupted && (!delivered || row.finishReason == "tool_calls" ||
+                (row.finishReason == null && row.tools.isNotEmpty()))) return this
+        return copy(
+            phase = if (row.interrupted && phase == SessionRunPhase.COMPLETED_UNREAD)
+                SessionRunPhase.INTERRUPTED else phase,
+            chat = chat.copy(replySync = null),
+        )
+    }
+
+    // Before the terminal row is committed, a page of tools can cover every role
+    // count while erasing text already streamed to this phone. Wait for the next read.
+    private fun SessionRuntime.losesPendingPrefix(snapshot: List<ChatMessage>): Boolean {
+        if (chat.replySync == null) return false
+        fun List<ChatMessage>.hasAnswer(localOnly: Boolean): Boolean {
+            for (i in indices.reversed()) {
+                val row = this[i]
+                if (row.role == Role.USER) break
+                if (row.role == Role.ASSISTANT && row.displayKind == null && !row.isError &&
+                    row.text.isNotBlank() && (!localOnly || row.serverId == null)) return true
+            }
+            return false
+        }
+        return chat.messages.hasAnswer(localOnly = true) && !snapshot.hasAnswer(localOnly = false)
+    }
+
     fun acceptHistory(
         key: SessionRuntimeKey,
         messages: List<ChatMessage>,
@@ -1697,6 +1761,8 @@ class SessionRuntimeStore(
             // snapshot — with the in-flight tail appended — does not cover the settled turns.
             val coveredBySnapshot = snapshot.covers(expectationFor(coveredRuntime).copy(lastAssistantText = ""))
             val keepLive = live.isNotEmpty() && (
+                coveredRuntime.losesPendingPrefix(snapshot) ||
+                (runtime.chat.replySync != null && !coveredBySnapshot) ||
                 (runtime.phase.isActive && !coveredBySnapshot) ||
                     (!runtime.phase.isActive && (
                         spanned.size > grafted.size ||
@@ -1736,7 +1802,7 @@ class SessionRuntimeStore(
                     historyLoaded = true,
                     historyError = null,
                 ),
-            )
+            ).let { if (keepLive || !coveredBySnapshot) it else it.withReplyVerdict(snapshot) }
         }
     }
 
@@ -1755,10 +1821,13 @@ class SessionRuntimeStore(
         // when REST covers every locally observed turn — and the phase is left to the events.
         val active = before.phase.isActive || before.chat.isGenerating
         val snapshotBefore = snapshotForReconcile(messages, before.withoutUnsentLocalTurns())
-        if (active && !snapshotBefore.covers(expectationFor(before).copy(lastAssistantText = ""))) {
+        if (before.withoutUnsentLocalTurns().losesPendingPrefix(snapshotBefore)) return ManualHistoryResult.BUSY
+        if ((active || before.chat.replySync != null) && !snapshotBefore.covers(expectationFor(before).copy(lastAssistantText = ""))) {
             return ManualHistoryResult.BUSY
         }
         updateRuntime(key, cause = "manual-refresh") { runtime ->
+            if (runtime.lastTerminalAt != before.lastTerminalAt || runtime.runStartedAt != before.runStartedAt)
+                return@updateRuntime runtime
             val unsent = runtime.chat.messages.filter { it.isUnsentLocalTurn() }
             val live = runtime.withoutUnsentLocalTurns()
             // Older pages already on screen stay (HG-104); the refresh answers for the tail,
@@ -1779,7 +1848,7 @@ class SessionRuntimeStore(
                     historyLoaded = true,
                     historyError = null,
                 ),
-            )
+            ).withReplyVerdict(snapshot)
         }
         val committed = _runtimes.value[key]?.chat?.messages ?: return ManualHistoryResult.BUSY
         // Inherited stream fields (reasoning, tool results, the live tail) legitimately differ
@@ -1898,6 +1967,8 @@ class SessionRuntimeStore(
                     )
                 },
                 phase = SessionRunPhase.SUBMITTING,
+                observedStart = null,
+                previousReplyId = null,
                 toolName = null,
                 lastEventAt = System.currentTimeMillis(),
                 startedLocally = true,
@@ -2071,7 +2142,8 @@ class SessionRuntimeStore(
             now - current.lastTerminalAt <= TERMINAL_REPLAY_WINDOW_MS
         val replay = when (event.event) {
             "run.completed" -> recentTerminal &&
-                (current!!.phase == SessionRunPhase.IDLE || current.phase == SessionRunPhase.COMPLETED_UNREAD)
+                (current!!.phase == SessionRunPhase.IDLE || current.phase == SessionRunPhase.COMPLETED_UNREAD ||
+                    (current.phase == SessionRunPhase.INTERRUPTED && current.chat.messages.lastOrNull()?.interrupted == true))
             "run.interrupted", "run.unknown" -> recentTerminal
             else -> false
         }
@@ -2081,7 +2153,20 @@ class SessionRuntimeStore(
             return
         }
         updateRuntime(key, cause = "lifecycle:${event.event}") { runtime ->
-            val titled = runtime.copy(title = title ?: runtime.title)
+            // Only a new run can make an already visible answer stale. Completion
+            // alone may arrive after REST, and the whole inbox can replay in one batch.
+            val entering = !runtime.phase.isActive &&
+                event.event in setOf("run.started", "run.resumed", "run.waiting")
+            val titled = runtime.copy(
+                title = title ?: runtime.title,
+                previousReplyId = when {
+                    entering -> runtime.chat.messages.lastOrNull {
+                        it.role == Role.USER || it.role == Role.ASSISTANT
+                    }?.takeIf { it.role == Role.ASSISTANT && (it.timestamp == null || it.timestamp < occurred) }?.serverId
+                    !runtime.phase.isActive && event.event == "run.completed" -> null
+                    else -> runtime.previousReplyId
+                },
+            )
             when (event.event) {
                 "run.started", "run.resumed" -> titled.copy(
                     chat = runtime.chat.copy(
@@ -2091,6 +2176,8 @@ class SessionRuntimeStore(
                         } else runtime.chat.subagents,
                     ),
                     phase = SessionRunPhase.THINKING,
+                    observedStart = if (event.event == "run.started") parseOccurredAt(event.occurredAt)
+                        else runtime.observedStart,
                     toolName = null,
                     lastEventAt = now,
                     runStartedAt = if (runtime.phase.isActive) runtime.runStartedAt else occurred,
@@ -2111,7 +2198,7 @@ class SessionRuntimeStore(
                     ) runtime.occurredAt else occurred,
                 )
                 "run.completed" -> titled.copy(
-                    chat = runtime.chat.copy(isGenerating = false),
+                    chat = runtime.chat.awaitReply(),
                     phase = if (isWatched(key)) SessionRunPhase.IDLE else SessionRunPhase.COMPLETED_UNREAD,
                     toolName = null,
                     lastEventAt = now,
@@ -2448,7 +2535,11 @@ class SessionRuntimeStore(
                 event.todoCounts()
             } else null
             runtime.copy(
-                chat = finalChat,
+                chat = when {
+                    event.type == "message.complete" -> finalChat.copy(replySync = null)
+                    event.type == "session.info" && terminal -> finalChat.awaitReply()
+                    else -> finalChat
+                },
                 phase = nextPhase,
                 toolName = when (event.type) {
                     "tool.start" -> event.str("name")?.ifBlank { null }
@@ -2507,7 +2598,11 @@ class SessionRuntimeStore(
                     acceptHydratedImages(key, hydrated)
                 }
             }
-            _runtimes.value[key]?.let { scheduleHistoryReconciliation(key, expectationFor(it)) }
+            _runtimes.value[key]?.let {
+                val expected = expectationFor(it)
+                scheduleHistoryReconciliation(key, if (it.chat.replySync == null) expected
+                    else expected.copy(lastAssistantText = ""))
+            }
         }
     }
 
@@ -2577,11 +2672,13 @@ class SessionRuntimeStore(
     ) {
         val repository = sessionRepository ?: return
         historyReconcileJobs.remove(key)?.cancel()
+        val checking = _runtimes.value[key]?.chat?.replySync == ReplySync.CHECKING
         lateinit var job: Job
         job = appScope.launch(start = CoroutineStart.LAZY) {
             try {
                 for (delayMs in HISTORY_RECONCILE_DELAYS_MS) {
                     delay(delayMs)
+                    if (checking && _runtimes.value[key]?.chat?.replySync != ReplySync.CHECKING) return@launch
                     val history = try {
                         repository.history(key.sessionId, key.profile, key.deviceId).map { it.organizedForDisplay() }
                     } catch (cancelled: CancellationException) {
@@ -2590,7 +2687,10 @@ class SessionRuntimeStore(
                         DebugLog.log("history", "reconcile s=${key.sessionId} failed: ${error.message}")
                         continue
                     }
+                    if (historyReconcileJobs[key] !== job ||
+                        (checking && _runtimes.value[key]?.chat?.replySync != ReplySync.CHECKING)) return@launch
                     val accepted = acceptReconciledHistory(key, history, expectation)
+                    if (_runtimes.value[key]?.chat?.replySync == ReplySync.CHECKING) continue
                     DebugLog.log(
                         "history",
                         "reconcile ${key.sessionId}: ${history.size} messages, accepted=$accepted",
@@ -2608,6 +2708,10 @@ class SessionRuntimeStore(
                         // socket blip into minutes of stalled traffic (measured 2026-09-03).
                         break
                     }
+                }
+                if (checking && historyReconcileJobs[key] === job) updateRuntime(key) { runtime ->
+                    if (runtime.chat.replySync != ReplySync.CHECKING) runtime
+                    else runtime.copy(chat = runtime.chat.copy(replySync = ReplySync.INCOMPLETE))
                 }
             } finally {
                 historyReconcileJobs.remove(key, job)
@@ -2670,6 +2774,7 @@ class SessionRuntimeStore(
             // The one refusal with no rung left to wait for is a lead the server has moved past
             // without ever persisting: an idle, long-quiet runtime holding rows REST will never
             // carry refused every fetch forever while the page sat stale (HG-124).
+            if (live.losesPendingPrefix(snapshot)) return@updateRuntime runtime
             if (!snapshot.covers(effective(runtime)) && !staleLocalLead(live, snapshot)) {
                 return@updateRuntime runtime
             }
@@ -2690,7 +2795,7 @@ class SessionRuntimeStore(
                     historyLoaded = true,
                     historyError = null,
                 ),
-            )
+            ).withReplyVerdict(snapshot)
         }
         // StateFlow.update may retry its transform under contention, so keep the transform free of
         // side effects and derive acceptance from the committed snapshot afterward.
@@ -2712,6 +2817,29 @@ class SessionRuntimeStore(
             committed.zip(expected).all { (a, b) -> a.comparable() == b.comparable() }
     }
 
+    // An empty terminal marker may be the only server row after a streamed prefix.
+    // Only carry visible local text across the same prompt, never the hidden payload.
+    private fun preserveInterruptedPrefix(rows: List<ChatMessage>, live: List<ChatMessage>): List<ChatMessage> {
+        val end = rows.lastOrNull() ?: return rows
+        if (!end.interrupted || end.role != Role.ASSISTANT || end.text.isNotBlank()) return rows
+        val user = rows.indexOfLast { it.role == Role.USER }
+        val localUser = live.indexOfLast { it.role == Role.USER }
+        if (user < 0 || localUser < 0) return rows
+        val prompt = live[localUser]
+        if (prompt.serverId != null) {
+            if (prompt.serverId != rows[user].serverId) return rows
+        } else if (prompt.text.isBlank() || prompt.text != rows[user].text ||
+            rows.count { it.role == Role.USER } != live.count { it.role == Role.USER }) return rows
+        if (rows.drop(user + 1).any { it.role == Role.ASSISTANT && it.text.isNotBlank() }) return rows
+        val prefix = live.drop(localUser + 1).lastOrNull {
+            it.role == Role.ASSISTANT && it.displayKind == null && !it.isError && it.text.isNotBlank() &&
+                (it.serverId == null || (it.interrupted && it.serverId == end.serverId))
+        } ?: return rows
+        val visible = ChatMessage(end.id, Role.ASSISTANT, prefix.text, timestamp = end.timestamp,
+            serverId = end.serverId, interrupted = true, finishReason = end.finishReason)
+        return rows.dropLast(1) + visible
+    }
+
     /**
      * The newest page grafted onto the rows the screen already holds (HG-104), with the in-flight
      * assistant bubbles this phone is folding appended after it while the run is active. Hermes
@@ -2722,7 +2850,10 @@ class SessionRuntimeStore(
      * not bring the turn back itself keeps HG-122's in-progress REST row from being duplicated.
      */
     private fun snapshotForReconcile(messages: List<ChatMessage>, runtime: SessionRuntime): List<ChatMessage> {
-        val grafted = com.hermes.client.ui.chat.graftOlderHead(messages, runtime.chat.messages)
+        val grafted = preserveInterruptedPrefix(
+            com.hermes.client.ui.chat.graftOlderHead(messages, runtime.chat.messages),
+            runtime.chat.messages,
+        )
         // Same ownership line as [expectationFor]: only a run this phone is merely watching needs
         // the append; a locally started run's in-flight turn is demanded from the snapshot itself.
         if (!runtime.phase.isActive || runtime.startedLocally) return grafted

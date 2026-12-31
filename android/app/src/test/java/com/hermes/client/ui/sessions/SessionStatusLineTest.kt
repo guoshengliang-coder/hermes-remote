@@ -31,6 +31,15 @@ class SessionStatusLineTest {
         phase = phase,
     )
 
+    @Test fun observedOnlyCompletionIsNeutralUntilVerified() {
+        val done = runtime(SessionRunPhase.COMPLETED_UNREAD)
+        val pending = done.copy(chat = done.chat.copy(replySync = com.hermes.client.ui.chat.ReplySync.CHECKING))
+        assertEquals("正在同步", sessionStatusLine(pending, AppLanguage.ZH))
+        assertEquals("Syncing", sessionStatusLine(pending, AppLanguage.EN))
+        assertNotEquals(SessionRowTrailing.RUNTIME, sessionRowTrailing(pending, false))
+        assertEquals(null, sessionStatusLine(pending.copy(phase = SessionRunPhase.IDLE), AppLanguage.EN))
+    }
+
     @Test fun remoteHintUsesBothLanguagesAndLeavesSendFailureVisible() {
         val idle = runtime(SessionRunPhase.IDLE)
         val remote = idle.copy(chat = idle.chat.copy(remoteRunning = true))

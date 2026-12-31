@@ -3,6 +3,7 @@ package com.hermes.client.ui.chat
 import com.hermes.client.data.network.ServerEvent
 import com.hermes.client.domain.ChatMessage
 import com.hermes.client.domain.Role
+import com.hermes.client.domain.toDomain
 import com.hermes.client.domain.ToolStatus
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
@@ -15,6 +16,47 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatReducerTest {
+    @Test fun historyReadsOnlyExplicitInterruptsAndRedactsHiddenAssistantPayloads() {
+        fun row(extra: String) = kotlinx.serialization.json.Json.decodeFromString<com.hermes.client.data.network.MessageDto>(
+            """{"role":"assistant","content":"private","display_kind":"hidden",$extra}"""
+        ).toDomain()
+        val end = row(""""finish_reason":"interrupted"""")
+        assertTrue(end.interrupted)
+        assertEquals("", end.text)
+        assertTrue(row(""""display_metadata":{"interrupted":true}""").interrupted)
+        assertFalse(row(""""finish_reason":null""").interrupted)
+        assertTrue(listOf(row(""""finish_reason":"stop"""")).organizedConversationTurns().isEmpty())
+        val partial = ChatMessage("p", Role.ASSISTANT, "partial")
+        assertEquals("partial", listOf(partial, end).organizedConversationTurns().single().text)
+    }
+
+    @Test fun hiddenInterruptCannotSwallowVisibleToolStepsOrLeakItsPayload() {
+        val results = (1..16).associate { "t$it" to com.hermes.client.data.network.MessageDto(
+            role = "tool", toolCallId = "t$it", content = "output$it",
+        ) }
+        val hidden = results + ("t1" to results.getValue("t1").copy(displayKind = "hidden", content = "private"))
+        val steps = (1..8).map { step ->
+            com.hermes.client.data.network.MessageDto(id = step, role = "assistant", content = "",
+                reasoningContent = "step$step", finishReason = "tool_calls",
+                toolCalls = kotlinx.serialization.json.buildJsonArray {
+                    for (id in step * 2 - 1..step * 2) add(buildJsonObject {
+                        put("id", "t$id")
+                        putJsonObject("function") { put("name", "search") }
+                    })
+                }).toDomain(hidden)
+        }
+        val end = ChatMessage("end", Role.ASSISTANT, "private", displayKind = "hidden", interrupted = true)
+        val rows = steps + end
+        val visible = rows.organizedConversationTurns().filterNot(::isHiddenTimelineMessage).single()
+        assertTrue(visible.interrupted)
+        assertTrue(visible.thinking.contains("step8"))
+        assertEquals(16, visible.tools.size)
+        assertEquals("", visible.tools.first().output)
+        assertEquals("output16", visible.tools.last().output)
+        assertEquals("", visible.text)
+        assertEquals("", rows.latestAssistantTurnSource()!!.text)
+    }
+
     @Test fun repeatedWordsSurviveChunkingAndCompletionReplacesTheTail() {
         for (parts in listOf(listOf("继续", "继续", "。"), listOf("继续继续。"))) {
             var state = ChatUiState.empty()
