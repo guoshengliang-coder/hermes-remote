@@ -16,6 +16,7 @@ class LifecycleNotificationDispatcher @Inject constructor(
     private val notifications: SessionNotificationCoordinator,
 ) {
     suspend fun dispatch(events: List<LifecycleEventDto>) {
+        runtimes.prepareLifecycleSync()
         events.forEach(runtimes::applyObservedLifecycle)
         notifications.refreshAfterPrefs()
     }

@@ -138,6 +138,14 @@ its tag was pushed after the same version had already been uploaded another way.
    The exact Gradle values used by the build must contain both the feedback endpoint and SDK token;
    the gate records only a boolean proof, never either secret, and the publisher rejects a supplied
    gate without that proof.
+   Android distribution also requires four Firebase Android client values for `com.hermes.remote`.
+   Configure `HERMES_FCM_API_KEY`, `HERMES_FCM_APP_ID`, `HERMES_FCM_PROJECT_ID` and
+   `HERMES_FCM_SENDER_ID` as production environment secrets. Never use the Gateway service account.
+   Missing secrets fail preflight (`HR-RELEASE-008`). Only the build step receives values.
+   Gradle checks presence and `scripts/lib/apk_push.py` checks the generated constants against the
+   actual BuildConfig fields in the signed APK with SDK dexdump (`HR-RELEASE-010`). Publication
+   requires `fcmConfigured: true`. This proof covers packaging only. Run the FCM device checks in
+   `DEVICE_TESTING.md` to verify registration and delivery.
    The gate reads `minSdk` from the built APK with `aapt` together with package/version/signature data;
    publication metadata must consume that measured value and must never hard-code it. The publisher
    uploads the APK, metadata, and the reviewed `deploy/publish-release.mjs` plus its schema from the
@@ -182,6 +190,7 @@ repository secrets once (never commit their values):
 
 - `HERMES_DEBUG_KEYSTORE_BASE64`: base64 of the shared `~/.android/debug.keystore` (password remains
   `android`).
+- `HERMES_FCM_API_KEY`, `HERMES_FCM_APP_ID`, `HERMES_FCM_PROJECT_ID`, `HERMES_FCM_SENDER_ID` in the production environment, as described in the package gate above.
 - `MISSIONGO_ENDPOINT`: the production feedback service origin compiled into the released APK.
 - `MISSIONGO_SDK_TOKEN`: the Android SDK token compiled into the released APK.
 - `RELEASE_SSH_PRIVATE_KEY`: the deployment key allowed to log in as `kkk@mrlgs.net`.

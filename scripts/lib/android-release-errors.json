@@ -22,5 +22,13 @@
     "retryable": true,
     "recoveryAction": "fix_preparation_inputs_and_retry",
     "stage": "android_release_preparation"
+  },
+  "push": {
+    "code": "HR-RELEASE-010",
+    "summaryZh": "Android 推送配置校验未通过，请核对 Firebase 配置并重新构建。",
+    "summaryEn": "Android push configuration verification failed. Check Firebase settings and rebuild.",
+    "retryable": true,
+    "recoveryAction": "fix_firebase_configuration_and_retry",
+    "stage": "android_push"
   }
 }

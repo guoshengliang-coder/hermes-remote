@@ -31,6 +31,15 @@ class LauncherBadgeTest {
         sessionKey = key,
     )
 
+    @Test fun unread_completion_card_is_reachable_before_list_refresh() {
+        assertEquals(1, badgeCount(setOf(token(a)), mapOf(card(a, NotificationKind.COMPLETED)), known()))
+    }
+
+    @Test fun retained_result_still_counts_after_restart_until_read() {
+        assertEquals(1, badgeCount(setOf(token(a)), emptyMap(), known(), retained = listOf(a)))
+        assertEquals(0, badgeCount(emptySet(), emptyMap(), known(), retained = listOf(a)))
+    }
+
     @Test fun nothing_unread_and_nothing_waiting_is_no_badge() {
         assertEquals(0, badgeCount(emptySet(), emptyMap(), known()))
     }

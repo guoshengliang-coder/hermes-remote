@@ -67,7 +67,15 @@ class LifecycleEventRepository(
             }
             if (events.isNotEmpty()) {
                 reduce(scope, events)
-                consume(events)
+                // A replayed page may contain receipts already read by this installation.
+                // Suppress earlier progress in the same page too, or skipping a read completion
+                // alone would leave its start as a phantom running card.
+                val readThrough = records.filter { it.readAt != null }
+                    .associate { it.event.sessionKey() to it.sequence }
+                val pending = records.filter { it.sequence > (readThrough[it.event.sessionKey()] ?: 0L) }.map {
+                    it.event.copy(relayReceivedAt = it.receivedAt)
+                }
+                if (pending.isNotEmpty()) consume(pending)
                 check(source.cursorScope() == scope) { "Lifecycle account changed before inbox acknowledgement" }
                 source.markDelivered(events.map { it.eventId })
                 check(source.cursorScope() == scope) { "Lifecycle account changed during inbox acknowledgement" }
@@ -92,17 +100,16 @@ class LifecycleEventRepository(
         )
     }
 
+    private fun LifecycleEventDto.sessionKey() =
+        LifecycleSessionKey(deviceId, profile?.trim()?.ifBlank { null } ?: DEFAULT_PROFILE, storedSessionId)
+
     private fun reduce(scope: String, events: List<LifecycleEventDto>) {
         val next = activeSessionsByScope[scope].orEmpty().toMutableSet()
         for (event in events) {
             // Connector events omit the profile for Hermes' default identity. Session rows use the
             // explicit "default" label, so normalize here as well to keep active-session state and
             // Android runtime state on the same identity.
-            val key = LifecycleSessionKey(
-                event.deviceId,
-                event.profile?.trim()?.ifBlank { null } ?: DEFAULT_PROFILE,
-                event.storedSessionId,
-            )
+            val key = event.sessionKey()
             when (event.event) {
                 "run.started", "run.waiting", "run.resumed" -> next += key
                 "run.completed", "run.interrupted", "run.unknown" -> next -= key

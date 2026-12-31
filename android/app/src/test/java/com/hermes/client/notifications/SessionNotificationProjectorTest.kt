@@ -60,7 +60,7 @@ class SessionNotificationProjectorTest {
     }
 
     @Test fun only_the_needs_you_kinds_ride_the_attention_channel() {
-        // HermesNotifier.cancelSessionCards() decides what a cold start keeps by channel id: the
+        // HermesNotifier.retainSessionResults() decides what a cold start keeps by channel id: the
         // shade is all it can see, so "is this card asking the user for something" has to be
         // readable from the channel alone. Moving a kind off this mapping would silently start
         // deleting approvals again on every cold start (HG-31).
