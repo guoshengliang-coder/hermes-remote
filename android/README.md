@@ -1,3 +1,7 @@
+HG-301 keeps readable chats during transient automatic refresh failures. Only a second
+independent failure of the same kind triggers a one-time notice. Successful reads reset it.
+Explicit retries still report failures immediately, using known connection codes.
+
 HG-297 keeps parsed, settled Markdown blocks in a bounded cache for the mounted chat.
 It prepares nearby replies without rendering them and compensates for late text growth when
 scrolling toward newer messages. Cached text is measured again at the current width and font scale.

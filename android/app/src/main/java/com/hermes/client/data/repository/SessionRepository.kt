@@ -52,6 +52,8 @@ data class OlderHistoryPage(
 
 internal class SessionChangeObserver(val changed: () -> Unit) :
     kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    // Identity only, so the UI need not retain the deferred or its response.
+    var readId: Any = Any()
     companion object Key : kotlin.coroutines.CoroutineContext.Key<SessionChangeObserver>
 }
 
@@ -112,7 +114,7 @@ class SessionRepository(
     // (measured 2026-09-03 in the gateway access log). Identical concurrent fetches now share one
     // round trip; sequential retries still issue a fresh request, which is what the "wait for
     // Hermes to commit the turn" reconciliation ladder depends on.
-    private class Fetch(val result: Deferred<*>, val changed: StateFlow<Boolean>)
+    private class Fetch(val result: Deferred<*>, val changed: StateFlow<Boolean>, val id: Any = Any())
     private val inFlightFetches = mutableMapOf<String, Fetch>()
 
     /**
@@ -157,7 +159,9 @@ class SessionRepository(
             }
         }
         // Notify every live waiter on its own dispatcher, including late joiners.
-        val onChanged = coroutineContext[SessionChangeObserver]?.changed
+        val observer = coroutineContext[SessionChangeObserver]
+        observer?.readId = fetch.id
+        val onChanged = observer?.changed
         val monitor = if (onChanged == null) null else launch {
             fetch.changed.first { it }
             onChanged()

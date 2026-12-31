@@ -32,6 +32,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.hermes.client.data.error.AppErrorCode
+import com.hermes.client.data.network.HermesApiException
+import com.hermes.client.ui.localization.AppLanguage
+import com.hermes.client.ui.localization.localizedMessage
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SessionsViewModelTest {
@@ -466,6 +470,128 @@ class SessionsViewModelTest {
         assertTrue(vm.refreshingScopes.value.isEmpty())
     }
 
+    @Test fun transientNoticesAreLiveOnlyAndExplicitRetryIsImmediate() = runTest {
+        val rows = listOf(session("s1", "cached"))
+        coEvery { sessionRepo.listAllProfiles() } returns rows
+        val vm = buildVm()
+        advanceUntilIdle()
+        val notices = mutableListOf<AppErrorCode>()
+        fun observe() = backgroundScope.launch { vm.refreshNotices.collect { notices.add(it.second.code) } }
+        val first = observe()
+        runCurrent()
+        coEvery { sessionRepo.listAllProfiles() } throws java.net.SocketTimeoutException()
+        repeat(3) { index ->
+            assertFalse(vm.recoverForForeground())
+            runCurrent()
+            assertEquals(if (index == 0) 0 else 1, notices.size)
+        }
+        assertEquals(AppErrorCode.CONNECTION_TIMEOUT, notices.single())
+        first.cancel()
+        runCurrent()
+        vm.refresh()
+        advanceUntilIdle()
+        observe()
+        runCurrent()
+        assertEquals(1, notices.size)
+        vm.refresh()
+        runCurrent()
+        assertEquals(2, notices.size)
+        assertFalse(vm.recoverForForeground())
+        coEvery { sessionRepo.listAllProfiles() } returns rows
+        assertTrue(vm.checkPins(false))
+        assertNull(vm.state.value.error)
+        coEvery { sessionRepo.listAllProfiles() } throws java.net.SocketTimeoutException()
+        assertFalse(vm.recoverForForeground())
+        runCurrent()
+        assertEquals(2, notices.size)
+    }
+
+    @Test fun sharedReadCountsOnceAndOwnerChangesResetTheStreak() {
+        val feedback = SessionRefreshFeedback()
+        val code = AppErrorCode.HERMES_UNREACHABLE
+        val read = Any()
+        val owner = "mac" to "login"
+        repeat(2) { assertFalse(feedback.shouldNotify(owner, read, code, true)) }
+        val second = Any()
+        assertTrue(feedback.shouldNotify(owner, second, code, true))
+        assertFalse(feedback.shouldNotify(owner, second, code, false))
+        assertTrue(feedback.consume(second))
+        assertFalse(feedback.consume(second))
+        assertFalse(feedback.shouldNotify(owner, Any(), code, true))
+        assertFalse(feedback.shouldNotify("other" to "login", Any(), code, true))
+        assertFalse(feedback.shouldNotify("other" to "new", Any(), code, true))
+        assertTrue(feedback.shouldNotify(owner, Any(), AppErrorCode.RPC_FAILED, true))
+    }
+
+    @Test fun missedNoticeDoesNotSilenceANewFailureWhenVisible() = runTest {
+        coEvery { sessionRepo.listAllProfiles() } returns listOf(session("s1", "cached"))
+        val vm = buildVm()
+        advanceUntilIdle()
+        coEvery { sessionRepo.listAllProfiles() } throws java.net.SocketTimeoutException()
+        repeat(2) { assertFalse(vm.recoverForForeground()) }
+        var shown = 0
+        backgroundScope.launch { vm.refreshNotices.collect { shown++ } }
+        runCurrent()
+        assertEquals(0, shown)
+        repeat(2) {
+            assertFalse(vm.recoverForForeground())
+            runCurrent()
+            assertEquals(1, shown)
+        }
+    }
+
+    @Test fun explicitWaiterPromotesOnlySuppressedFailuresInEitherOrder() {
+        val owner = "mac" to "login"
+        for (code in listOf(AppErrorCode.CONNECTION_TIMEOUT, AppErrorCode.RPC_FAILED)) {
+            for (automaticFirst in listOf(true, false)) {
+                val feedback = SessionRefreshFeedback()
+                val read = Any()
+                val offers = listOf(automaticFirst, !automaticFirst).count { automatic ->
+                    feedback.shouldNotify(owner, read, code, automatic)
+                }
+                assertEquals(1, offers)
+                assertTrue(feedback.consume(read))
+            }
+        }
+    }
+
+    @Test fun listFailureMappingUsesOnlyRecognizedEvidence() {
+        val error = sessionListFailure(HermesApiException(502, "private", "HR-CONN-006", "invalid-id"))
+        assertTrue(error.localizedMessage(AppLanguage.ZH).contains("没有响应"))
+        assertTrue(error.localizedMessage(AppLanguage.EN).contains("isn't responding"))
+        assertFalse(error.sanitizedDiagnostic().contains("invalid-id"))
+        assertEquals(AppErrorCode.RPC_FAILED, sessionListFailure(HermesApiException(502, "private")).code)
+        assertEquals(AppErrorCode.RPC_FAILED, sessionListFailure(java.io.IOException("bad cursor")).code)
+        assertEquals(AppErrorCode.CONNECTION_INTERRUPTED, sessionListFailure(java.net.SocketException()).code)
+    }
+
+    @Test fun emptyListFailureRemainsRetryableAndUnauthorizedStillRoutesToLogin() = runTest {
+        coEvery { sessionRepo.listAllProfiles() } throws java.net.SocketTimeoutException()
+        val vm = buildVm()
+        advanceUntilIdle()
+        assertTrue(requireNotNull(vm.state.value.error).retryable)
+        assertTrue(vm.state.value.sessions.isEmpty())
+        coEvery { sessionRepo.listAllProfiles() } throws HermesApiException(401, "denied")
+        vm.refresh()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.unauthorized)
+        assertNull(vm.state.value.error)
+    }
+
+    @Test fun listFailurePreservesHermesCodeAndRecoveryOutcome() = runTest {
+        coEvery { sessionRepo.listAllProfiles() } returns listOf(session("s1", "cached"))
+        val vm = buildVm()
+        advanceUntilIdle()
+        coEvery { sessionRepo.listAllProfiles() } throws
+            com.hermes.client.data.network.HermesApiException(502, "private body", "HR-CONN-006")
+        assertFalse(vm.recoverForForeground())
+        val error = requireNotNull(vm.state.value.error)
+        assertEquals("HR-CONN-006", error.code.value)
+        assertTrue(error.retryable)
+        assertFalse(error.sanitizedDiagnostic().contains("private body"))
+        assertEquals("s1", vm.state.value.sessions.single().id)
+    }
+
     @Test fun failed_background_refresh_keeps_the_existing_list() = runTest {
         coEvery { sessionRepo.listAllProfiles() } returns listOf(session("s1", "cached"))
         val vm = buildVm()
@@ -479,7 +605,9 @@ class SessionsViewModelTest {
         assertEquals(listOf("s1"), vm.state.value.sessions.map { it.id })
         assertFalse(vm.state.value.loading)
         assertEquals(com.hermes.client.data.error.AppErrorCode.RPC_FAILED, vm.state.value.error?.code)
-        assertTrue(vm.state.value.error?.sanitizedDiagnostic()?.contains("offline") == true)
+        val diagnostic = requireNotNull(vm.state.value.error).sanitizedDiagnostic()
+        assertTrue(diagnostic.contains("RuntimeException"))
+        assertFalse(diagnostic.contains("offline"))
     }
 
     // Regression: after a new chat's first message, the gateway auto-generates a title and pushes a
