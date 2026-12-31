@@ -339,6 +339,23 @@ class SessionRuntimeNotificationStateTest : SessionRuntimeTest() {
         assertEquals(NotificationKind.NEEDS_ATTENTION, plan(store).cards[key]?.kind)
     }
 
+    @Test fun offlineReadOfPreviousResultDoesNotHideNextRunOrItsCompletion() = runTest {
+        val store = fixture().store
+        val key = store.register("s1", "personal")
+        val now = java.time.Instant.now()
+        fun observe(kind: String, age: Long) =
+            store.applyObservedLifecycle(lifecycle(kind, "s1", now.minusSeconds(age).toString()))
+        observe("run.completed", 120)
+        store.markRead(key)
+        observe("run.started", 90)
+        assertEquals(NotificationKind.RUNNING, plan(store).cards[key]?.kind)
+        observe("run.waiting", 60)
+        assertEquals(NotificationKind.NEEDS_ATTENTION, plan(store).cards[key]?.kind)
+        observe("run.completed", 30)
+        assertEquals(NotificationKind.COMPLETED, plan(store).cards[key]?.kind)
+        assertTrue("personal/s1" in store.unreadTokens.value)
+    }
+
     @Test fun cachedHistoryDoesNotHidePendingApproval() = runTest {
         val store = fixture().store
         val key = store.register("s1", "personal")

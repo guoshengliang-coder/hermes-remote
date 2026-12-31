@@ -436,7 +436,7 @@ class SessionRuntimeStore(
                 seenTurns.compute(id) { _, current ->
                     when {
                         current == null -> saved
-                        current.eventId.isEmpty() -> saved.copy(viewedAt = current.viewedAt)
+                        current.eventId.isEmpty() -> saved.copy(viewedAt = current.viewedAt, socketOnly = current.socketOnly)
                         else -> current
                     }
                 }
@@ -1673,8 +1673,15 @@ class SessionRuntimeStore(
             val viewedAt = if (previous != null && current != null &&
                 current.lastTerminalAt <= previous.viewedAt && token !in _unreadTokens.value
             ) previous.viewedAt else System.currentTimeMillis()
+            // A known Connector end bounds this read even if the phone opened it much later.
+            // Only a different local completion needs the viewing-time fallback.
+            val socketOnly = when {
+                end != null -> end.localTerminal != current?.lastTerminalAt
+                previous != null && token !in _unreadTokens.value && viewedAt == previous.viewedAt -> previous.socketOnly
+                else -> true
+            }
             SeenTurn(id, viewedAt, end?.occurred ?: previous?.connectorAt ?: 0L,
-                end?.event ?: previous?.eventId.orEmpty()).also { seenTurns[id] = it }
+                end?.event ?: previous?.eventId.orEmpty(), socketOnly).also { seenTurns[id] = it }
         } else null
         val wasUnread = token in _unreadTokens.value
         if (wasUnread || aliases.isNotEmpty()) {
@@ -2173,7 +2180,7 @@ class SessionRuntimeStore(
                 // The first inbox copy of a socket-only result identifies that completed
                 // turn. Enrich its receipt without moving the viewing time or clearing a new turn.
                 if (occurred > receipt.connectorAt && occurred > (end?.occurred ?: 0L)) {
-                    val enriched = receipt.copy(connectorAt = occurred, eventId = event.eventId)
+                    val enriched = receipt.copy(connectorAt = occurred, eventId = event.eventId, socketOnly = false)
                     if (seenTurns.replace(id, receipt, enriched)) {
                         val local = _runtimes.value[key]?.lastTerminalAt?.takeIf { it <= receipt.viewedAt } ?: 0L
                         observedEnds[id] = ObservedEnd(occurred, event.eventId, local)

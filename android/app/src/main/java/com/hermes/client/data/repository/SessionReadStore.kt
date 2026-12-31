@@ -27,22 +27,25 @@ interface SessionReadMarkers {
 }
 
 /** One receipt per conversation. Keep Mac timestamps separate from the local viewing time. */
-data class SeenTurn(val id: String, val viewedAt: Long, val connectorAt: Long, val eventId: String) {
+data class SeenTurn(val id: String, val viewedAt: Long, val connectorAt: Long, val eventId: String,
+    val socketOnly: Boolean = connectorAt == 0L,
+) {
     fun covers(event: String, occurred: Long, received: Long?, waiting: Boolean): Boolean =
         (event.isNotEmpty() && event == eventId) || occurred < connectorAt ||
             // A socket-only answer has no Connector id. Compare the inbox stamp with
             // viewing time, not the difference between completion and the later sync.
             // Looking at the previous answer while offline cannot acknowledge a later request.
-            ((!waiting || connectorAt == 0L) && (received ?: occurred) < viewedAt)
+            (socketOnly && (!waiting || connectorAt == 0L) && (received ?: occurred) < viewedAt)
 
-    fun encode() = "$viewedAt|$connectorAt|$eventId|$id"
+    fun encode() = (if (socketOnly) "socket:" else "") + "$viewedAt|$connectorAt|$eventId|$id"
 
     companion object {
         fun decode(raw: String): SeenTurn? {
-            val parts = raw.split('|', limit = 4)
+            val parts = raw.removePrefix("socket:").split('|', limit = 4)
             if (parts.size != 4) return null
+            val connectorAt = parts[1].toLongOrNull() ?: return null
             return SeenTurn(parts[3], parts[0].toLongOrNull() ?: return null,
-                parts[1].toLongOrNull() ?: return null, parts[2])
+                connectorAt, parts[2], raw.startsWith("socket:") || connectorAt == 0L)
         }
     }
 }
@@ -71,7 +74,7 @@ class SessionReadStore(private val context: Context) : SessionReadMarkers {
             prefs[unreadKey] = prefs[unreadKey].orEmpty() - token
             val prior = prefs[seenKey].orEmpty().mapNotNull(SeenTurn::decode)
             val old = prior.find { it.id == receipt.id }
-            val next = if (old != null && receipt.eventId.isEmpty()) old.copy(viewedAt = receipt.viewedAt) else receipt
+            val next = if (old != null && receipt.eventId.isEmpty()) old.copy(viewedAt = receipt.viewedAt, socketOnly = receipt.socketOnly) else receipt
             prefs[seenKey] = (prior.filterNot { it.id == receipt.id } + next)
                 .sortedByDescending { it.viewedAt }.take(2048).mapTo(mutableSetOf()) { it.encode() }
         }
