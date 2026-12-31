@@ -39,6 +39,7 @@ function fixture(t, {preflightFails = false, pushMissing = false, dexMismatch = 
   writeFileSync(config, readFileSync(config, 'utf8') + fields.map(k => `public static final String ${k} = "fixture-${k}";`).join('\n'));
   const dump = fields.map(k => `name : '${k}'\n value : "fixture-${k}"`).join('\n');
   writeFileSync(path.join(sdk,'build-tools/37.0.0/dexdump'), `#!/bin/bash
+printf 'unrelated byte: \\377\\n'
 cat <<'END'
 Class descriptor  : 'Lcom/hermes/client/BuildConfig;'
 ${pushMissing ? dump.replace("fixture-FCM_APP_ID","") : dump}

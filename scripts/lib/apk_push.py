@@ -23,11 +23,11 @@ def verified(apk, config, dexdump):
 
     actual = {}
     # Stream the dump. Never include tool output, even on failure.
-    with subprocess.Popen([dexdump, apk], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          text=True, errors="replace") as proc:
+    with subprocess.Popen([dexdump, apk], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
         inside = False
         field = None
-        for line in proc.stdout:
+        for data in proc.stdout:
+            line = data.decode("utf-8", errors="replace")
             key, _, raw = line.partition(":")
             key, raw = key.strip(), raw.strip()
             if key == "Class descriptor":
