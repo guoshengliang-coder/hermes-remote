@@ -87,8 +87,8 @@ internal fun TranscriptLinkDialog(
                         Text(l10n("关闭", "Close"))
                     }
                 }
-                Text(l10n("任何持链接者都能永久查看。删除原会话不会撤销分享，请检查正文和图片中的隐私信息。",
-                    "Anyone with the link can read it indefinitely, even after deleting the chat. Check text and images for private data."),
+                Text(l10n("任何持链接者都能永久查看。删除原会话不会撤销分享，请检查会话标题、正文和图片中的隐私信息。",
+                    "Anyone with the link can read it indefinitely, even after deleting the chat. Check the chat title, text and images for private data."),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 12.dp))
                 state.error?.let {

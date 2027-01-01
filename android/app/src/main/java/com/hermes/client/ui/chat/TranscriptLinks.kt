@@ -37,9 +37,15 @@ internal fun publicText(text: String): String {
     return redactSecrets(secrets.replace(filtered, "[…]"))
 }
 
+internal fun publicLinkTitle(title: String): String =
+    publicText(title).take(300).dropLastWhile { it.isHighSurrogate() }
+
 @Serializable
 internal data class PublicTurn(val role: String, val text: String, val images: List<String>, val chartOffsets: List<Int> = emptyList(),
-    val chartHtml: List<String?> = emptyList())
+    val chartHtml: List<String?> = emptyList(), val timestampMs: Long? = null)
+
+internal fun publicMinute(ms: Long?): Long? =
+    ms?.takeIf { it in 0L until 253402300800000L }?.let { it - it % 60000L }
 
 // Whole-message redaction must precede attachment discovery and directive segmentation.
 // A hidden block may span several paragraphs, images and preview directives.
@@ -302,12 +308,12 @@ internal class TranscriptLinksViewModel @Inject constructor(
                 }.joinToString("\n\n")
                 reserve(text.toByteArray().size.toLong())
                 PublicTurn(if (m.role == Role.USER) "user" else "assistant", text, charts + images, offsets,
-                    sources.takeIf { list -> list.any { it != null } }.orEmpty())
+                    sources.takeIf { list -> list.any { it != null } }.orEmpty(), publicMinute(row.timestamp))
             }
             checkOwner()
             check(selection == null || turns.size == source.size)
             check(turns.isNotEmpty() && withContext(Dispatchers.Main) { stillCurrent() })
-            val draft = LinkDraft(publicText(title).take(300), device, turns, publicText(agent).trim().take(100).ifBlank { "Agent" })
+            val draft = LinkDraft(publicLinkTitle(title), device, turns, publicText(agent).trim().take(100).ifBlank { "Agent" })
             val fits = !draft.hasHtml || draft.payload().toString().toByteArray().size <= 16 * 1024 * 1024
             LinkState(visible = true, includeImages = include, draft = draft.forSharing(fits))
         }

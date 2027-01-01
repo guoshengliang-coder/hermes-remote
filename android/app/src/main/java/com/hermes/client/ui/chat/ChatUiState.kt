@@ -439,14 +439,12 @@ internal fun retainVisibleStreamingSnapshot(
 }
 
 
-/**
- * A turn shows a time separator above it when it is the first stamped turn or when more than
- * [gapMinutes] passed since the previous stamped turn. Unstamped turns never show one.
- */
-internal fun showsTimeSeparator(previousTs: Long?, ts: Long?, gapMinutes: Long = 20): Boolean {
+internal fun showsTimeSeparator(previousTs: Long?, ts: Long?): Boolean {
     ts ?: return false
     previousTs ?: return true
-    return ts - previousTs >= gapMinutes * 60_000
+    val zone = java.time.ZoneId.systemDefault()
+    fun day(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+    return day(previousTs) != day(ts)
 }
 
 /**

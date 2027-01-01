@@ -29,6 +29,13 @@ import org.robolectric.annotation.GraphicsMode
 class TranscriptLinksTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun titleRedactionPrecedesTruncationAndKeepsEmojiIntact() {
+        val prefix = "a".repeat(299)
+        assertEquals(prefix, publicLinkTitle(prefix + "📊"))
+        assertEquals("起风近期经营情况", publicLinkTitle("起风近期经营情况"))
+        assertFalse(publicLinkTitle("报告 token=hidden").contains("hidden"))
+    }
+
     @Test fun onlyPublicContentIsSerialized() {
         val row = ChatMessage("internal", Role.ASSISTANT, "demo token=example123", thinking = "hidden")
         assertNull(publicTurn(row.copy(role = Role.SYSTEM)))
@@ -96,6 +103,16 @@ class TranscriptLinksTest {
         val excluded = draft.withoutImages("[图片]")
         assertEquals("小雪", excluded.agent)
         assertTrue(excluded.messages.all { it.images.isEmpty() && it.chartOffsets.isEmpty() })
+    }
+
+    @Test fun publicTimeIsOptionalAndIdenticalAcrossPreviewAndPayload() {
+        val turn = PublicTurn("user", "q", emptyList(), timestampMs = publicMinute(1735689659999L))
+        val draft = LinkDraft("报告", "mac", listOf(turn, turn.copy(timestampMs = publicMinute(null))))
+        for (json in listOf(draft.payload().toString(), LocalTranscript(draft).page(0).toString())) {
+            assertEquals(1, json.split("timestampMs").size - 1)
+            assertTrue(json.contains("1735689600000"))
+        }
+        assertNull(publicMinute(-1L))
     }
 
     @Test fun chartSourceRequiresConsentAndNeverAppearsInPageJson() {

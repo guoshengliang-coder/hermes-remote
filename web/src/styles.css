@@ -1745,8 +1745,12 @@ html[data-theme="dark"] .group-header {
   font-weight: 400;
 }
 
+.message-time { font-size: .75rem; line-height: 1.5; font-variant-numeric: tabular-nums; color: var(--on-surface-variant); }
+.message-actions .message-time { margin: 0 .25rem 0 .625rem; padding-right: .75rem; border-right: 1px solid var(--outline-variant); }
 .message-actions {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   margin: 0.125rem 0 0 -0.625rem;
 }
 
@@ -2356,10 +2360,13 @@ html[data-theme="dark"] .group-header {
   color: var(--on-surface-variant);
 }
 
+.time-separator::before, .time-separator::after { content: ""; height: 1px; flex: 1; background: var(--outline-variant); }
 .time-separator {
+  display: flex;
+  align-items: center;
+  gap: .875rem;
   margin: 1rem 0 0.25rem;
-  text-align: center;
-  font-size: 0.6875rem;
+  font-size: .75rem;
   color: var(--outline);
 }
 

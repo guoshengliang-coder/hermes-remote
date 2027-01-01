@@ -2515,3 +2515,6 @@ Gateway, timeout, wrong acknowledgement and changed revision. Verify HR-SESS-032
 refresh and no stale success. Archive and restore a pinned chat, verify no local resurrection.
 Force a concurrent restore before the follow-up clear and check for a refusal. Delete a pinned
 chat and verify no subsequent PATCH. Check light/dark, large fonts and screen-reader labels.
+
+## 会话与分享时间
+用模拟历史验证同日相隔 20 分钟不重复日期、午夜前后跨年、缺时间、切换时区后重新打开、仅图片、流式完成、窄屏大字。核对气泡时间与回复操作行不遮挡。用 51 条消息验证选区及完整链接的预览与网页跨页日期、助手名旁时分、没有点赞等聊天按钮。旧链接无时间时不补造。

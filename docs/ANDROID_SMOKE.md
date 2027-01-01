@@ -4,7 +4,7 @@
 
 1. 建立十轮测试会话，含开场白、同名提问、多段答复、图片、表格、文件、图表和一轮中断。每轮写入不同标记。打开「分享对话」，全部对话可直接选格式。点「选择轮次」，初始空选，编号与「我的提问」一致，查看回复不改变勾选。用中英文、深浅色、大字、TalkBack 各核对一次。
 2. 依次点 9、7、8，下一步核对 7–9。修改并取消 8。文字、Markdown、长图分别检查系统接收内容与目标会话草稿，确保先 7 后 9、其他标记不在正文或媒体中、没有原标题、未自动发送。长图超限后保留选区。附件消息不得被静默丢弃。
-3. 在本地模拟服务下核对网页预览和请求体，覆盖切换图片和交互图表、重试、微信封面。选区外的图片和图表不应被读取或发布。重读历史后编号漂移、身份切换、已选行删除或编辑必须阻止投递。新增一轮不跟随导出。勿使用真实会话或创建公网链接。
+3. 在本地模拟服务下核对网页预览和请求体，完整及局部分享均检查预览、微信卡片和阅读页的会话名称、脱敏和未命名回退。确认提问靠右、读屏可识别用户、回复图表全宽。覆盖切换图片和交互图表、重试、微信封面。选区外的图片和图表不应被读取或发布。重读历史后编号漂移、身份切换、已选行删除或编辑必须阻止投递。新增一轮不跟随导出。勿使用真实会话或创建公网链接。
 4. 长会话首尾跨页，断网恢复后重试，旋转屏幕、切换会话、系统返回再进入，确认不残留旧发送动作。未完成轮次不可勾选，先前完整问答仍可选。
 
 ## HG-300 未读结果与历史核对（待真机）
@@ -1571,3 +1571,6 @@ chat and verify no subsequent PATCH. Check light/dark, large fonts and screen-re
 - Start a local task, leave chat, then lock the phone. Check the silent ongoing card and redacted public version. Check a list-only remote run on another device. Remove confirmation and verify its temporary hint expires. Respect disabled channels, permission denial and lock-screen privacy.
 - On HONOR/Huawei and a standard Android launcher check waiting → reply → completed, two simultaneous sessions, list pagination, failure and read. Expect one count per reachable unread or actionable session, no progress counts, and read clears the result. Check cold restart with an unread card and with a dismissed card.
 - Read a result before inbox catch-up, restart the app, then deliver the same event and an older start/end batch hours later. Neither should alert again or stop a newer run. Confirm a genuine next turn and a different Mac still notify. Record only redacted timing and event types.
+
+## 会话与分享时间
+用模拟历史验证同日相隔 20 分钟不重复日期、午夜前后跨年、缺时间、切换时区后重新打开、仅图片、流式完成、窄屏大字。核对气泡时间与回复操作行不遮挡。用 51 条消息验证选区及完整链接的预览与网页跨页日期、助手名旁时分、没有点赞等聊天按钮。旧链接无时间时不补造。

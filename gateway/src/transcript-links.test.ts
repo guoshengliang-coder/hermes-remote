@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { TranscriptLinks, linkRequest, parseTranscript } from "./account/transcript-links.js";
 
 const body = Buffer.from(JSON.stringify({deviceId:"mac", title:"Project", messages:Array.from({length:551}, (_,i) =>
-  ({role:i%2 ? "assistant" : "user", text:String(i), images:[], thinking:"never", tools:["private"]}))}));
+  ({role:i%2 ? "assistant" : "user", text:String(i), images:[], ...(i === 50 ? {timestampMs: 1735689659999} : {}), thinking:"never", tools:["private"]}))}));
 const owns = async (id:string) => id === "mac";
 const origin = "https://share.example.org";
 test("fixed pages survive restart, isolate owners, deny replay after revoke, clean deleted accounts", async t => {
@@ -33,6 +33,7 @@ test("fixed pages survive restart, isolate owners, deny replay after revoke, cle
     turns.push(...part.messages);
   }
   assert.equal(turns.length,551);
+  assert.deepEqual(turns[50],{role:"user",text:"50",images:[],timestampMs:1735689600000});
   assert.deepEqual(turns[550],{role:"user",text:"550",images:[]});
   await assert.rejects(restart.read(token+"x","p0"));
   await restart.revoke("owner",record.id);
@@ -132,4 +133,12 @@ test("cards escape the title and use only published pictures, charts revoke with
   const denied = await fetch(path+"card");
   assert.equal(denied.status,404);
   assert.doesNotMatch(await denied.text(), /og:image/);
+});
+
+test("rejects invalid public message timestamps", () => {
+  for (const timestampMs of [-1, 1.5, "123", null, 253402300800000]) {
+    assert.throws(() => parseTranscript(Buffer.from(JSON.stringify({
+      deviceId:"mac",title:"t",messages:[{role:"user",text:"q",images:[],timestampMs}],
+    }))));
+  }
 });

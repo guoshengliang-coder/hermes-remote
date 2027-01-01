@@ -102,7 +102,10 @@ export function parseTranscript(raw: Buffer) {
         embedded.push(pictures[position]);
       }
     }
-    return { role: m.role, text: content, images: pictures, ...(embedded.length ? {embedded} : {}), ...(offsets ? {chartOffsets: offsets} : {}) };
+    const ts = m.timestampMs;
+    requireValid(ts === undefined || (typeof ts === "number" && Number.isSafeInteger(ts) && ts >= 0 && ts < 253402300800000));
+    return { role: m.role, text: content, images: pictures,
+      ...(typeof ts === "number" ? {timestampMs: Math.floor(ts / 60000) * 60000} : {}), ...(embedded.length ? {embedded} : {}), ...(offsets ? {chartOffsets: offsets} : {}) };
   });
   return { agent: body.agent === undefined ? undefined : text(body.agent, 100), deviceId: body.deviceId as string, title: text(body.title, 300), messages, images, charts };
 }

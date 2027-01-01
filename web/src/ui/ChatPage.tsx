@@ -26,7 +26,7 @@ import { conversationArtifacts, type ConversationArtifact } from "../chat/artifa
 import { ArtifactsSheet } from "./ArtifactsSheet";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { currentTurnGroup, pillGroup, turnGroups, TURN_PILL_IDLE_HIDE_MS, TURN_PILL_LIST_MIN_GROUPS, type TurnGroup } from "../chat/turns";
-import { formatTimeSeparator, greetingForHour, showsTimeSeparator } from "../chat/transcript";
+import { chatDay, greetingForHour } from "../chat/transcript";
 import { appError } from "../errors";
 import type { AnswerPlan } from "../hermes/requests";
 import { Composer } from "./Composer";
@@ -790,7 +790,8 @@ export function ChatPage({ sessionId, profileHint }: { sessionId: string | null;
   const ownerBadge = !emptyNew && !botRow && profile && (
     <span class="role-owner-name">{preferences.display(profile, choices)}</span>
   );
-  let previousMs: number | null = null;
+  let previousDay = "";
+  const todayMs = Date.now();
 
   return (
     <div class="page chat-page" ref={page} hidden={inaccessible}>
@@ -975,11 +976,13 @@ export function ChatPage({ sessionId, profileHint }: { sessionId: string | null;
             )
           ) : null}
           {state.items.map((item, index) => {
-            const separator = !item.note && showsTimeSeparator(previousMs, item.timestampMs);
-            if (!item.note && item.timestampMs !== null) previousMs = item.timestampMs;
+            const day = !item.note && item.role !== "system" && item.timestampMs != null
+              ? chatDay(item.timestampMs, language, todayMs) : "";
+            const separator = day && day !== previousDay;
+            if (day) previousDay = day;
             return (
               <Fragment key={item.key}>
-                {separator ? <div class="time-separator">{formatTimeSeparator(item.timestampMs!, language)}</div> : null}
+                {separator ? <div class="time-separator">{day}</div> : null}
                 <MessageView item={item} actions={actionsFor(item)} previewCwd={workspacePath ?? undefined} chartContext={storedId ? {
                   scope: [location.origin, app.account?.id ?? "", device?.deviceId ?? "", profile ?? "", storedId, item.key],
                   prompt: state.items.slice(0, index).reverse().find(row => row.role === "user" && !row.note)?.text ?? "",
