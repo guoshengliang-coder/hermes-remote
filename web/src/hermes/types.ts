@@ -73,6 +73,7 @@ export interface MessageRow {
   timestamp?: number | null;
   /** Never emitted by upstream; accepted as a fallback only. */
   created_at?: string | null;
+  finish_reason?: string | null;
   display_kind?: string | null;
   display_metadata?: JsonObject | null;
   reasoning?: string | null;

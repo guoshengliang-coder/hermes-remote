@@ -340,10 +340,12 @@ internal fun ChatMessage.organizedForDisplay(): ChatMessage {
         // Attachment context notes are cut the same way and for the same reason, except they can
         // land on either side of the person's own words (HG-24). An @-reference's fetched
         // content rides the same turn behind a "--- Attached Context ---" footer (HG-125).
-        val stripped = withoutAttachmentScaffolding(
-            withoutCompressionScaffolding(withoutAttachedContextScaffolding(text)),
+        val visible = withoutCompressionScaffolding(withoutAttachedContextScaffolding(text))
+        val stripped = withoutAttachmentScaffolding(visible)
+        return if (stripped.isBlank() || stripped == text) this else copy(
+            text = stripped,
+            omitExcerptMedia = omitExcerptMedia || (visible != text && (images.isNotEmpty() || files.isNotEmpty())),
         )
-        return if (stripped.isBlank() || stripped == text) this else copy(text = stripped)
     }
     // REST history preserves Hermes tool turns as role="tool"; the domain mapper represents
     // unknown/non-chat roles as SYSTEM. Those turns contain the same untrusted wrappers as live

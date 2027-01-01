@@ -1,3 +1,5 @@
+Share transcript defaults to the entire chat. Select turns to combine completed questions and replies in conversation order under a neutral excerpt title. Android also supports long images and previewed public links. See ../docs/ANDROID_SMOKE.md.
+
 HG-301 keeps readable chats during transient automatic refresh failures. Only a second
 independent failure of the same kind triggers a one-time notice. Successful reads reset it.
 Explicit retries still report failures immediately, using known connection codes.

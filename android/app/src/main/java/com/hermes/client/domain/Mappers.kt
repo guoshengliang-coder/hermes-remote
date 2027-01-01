@@ -639,6 +639,7 @@ fun MessageDto.toDomain(toolResults: Map<String, MessageDto> = emptyMap()): Chat
             else -> Role.SYSTEM
         },
         text = projected.orEmpty(),
+        omitExcerptMedia = projected != parsed.text && (parsed.images.isNotEmpty() || parsed.files.isNotEmpty()),
         // A pure handoff carries no images or files of its own; keeping them would resurrect the
         // turn that [isRenderable] is about to drop.
         images = if (projected == null) emptyList() else parsed.images,

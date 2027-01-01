@@ -14,6 +14,14 @@ The phone uses authorized Mac images and cached inline images only, with no arbi
 fetch. Omitted media and private attachments are indicated in place. Unsupported photos require
 retrying or explicitly excluding images. Images are bounded JPEG copies, not originals.
 
+## Selected turns
+
+For an excerpt, Android first checks the selected questions and answers against persisted
+row IDs, order and content. A missing or changed row stops preparation with HR-SNAPSHOT-002.
+Only matching rows enter public redaction, image and chart preparation. The title is
+“Chat excerpt” (对话摘录). Earlier text quoted within an answer remains part of that answer.
+Inspect the preview before publishing. The same ownership, size and revocation rules apply.
+
 ## Local preview and chart snapshots
 
 The Web link row stays visible. Opening it checks the service and Mac ownership before

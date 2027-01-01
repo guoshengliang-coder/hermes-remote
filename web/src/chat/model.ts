@@ -12,6 +12,7 @@ import {
   completeTool,
   organizeAssistant,
   organizeUserText,
+  COMPRESSION_SNAPSHOT_HEADER,
   parseToolPayloadMeta,
   timelineNoteFor,
   type TimelineNote,
@@ -40,6 +41,9 @@ export interface ChatItem {
   tools: ToolItem[];
   streaming: boolean;
   interrupted?: boolean;
+  shareInterrupted?: boolean;
+  /** Media was extracted before the compression footer was removed from this prompt. */
+  shareOmitMedia?: boolean;
   timestampMs: number | null;
   /** Local user turns only. */
   send?: SendState;
@@ -253,6 +257,7 @@ function mergeAssistant(previous: ChatItem, next: ChatItem): ChatItem {
     images,
     tools: [...tools.values()],
     interrupted: previous.interrupted || next.interrupted,
+    ...(previous.shareInterrupted || next.shareInterrupted ? { shareInterrupted: true } : {}),
   };
 }
 
@@ -333,9 +338,16 @@ export function historyItems(rows: MessageRow[]): ChatItem[] {
   const out: ChatItem[] = [];
   for (const m of parseHistory(rows)) {
     const note = timelineNoteFor(m);
+    if (m.shareInterrupted && (note?.hidden || !m.text && !m.attachments.length && !m.images.length && !m.tools.length && !m.reasoning && !note)) {
+      const last = out.at(-1);
+      if (last) last.shareInterrupted = true;
+      continue;
+    }
     if (note?.hidden) continue;
     const base: ChatItem = {
       key: m.key,
+      ...(m.role === "user" && m.text.includes(COMPRESSION_SNAPSHOT_HEADER) ? { shareOmitMedia: true } : {}),
+      ...(m.shareInterrupted ? { shareInterrupted: true } : {}),
       role: m.role,
       text: m.role === "user" && !note ? organizeUserText(m.text) : m.text,
       attachments: m.attachments,
@@ -354,7 +366,7 @@ export function historyItems(rows: MessageRow[]): ChatItem[] {
     };
     const item = base.role === "assistant" ? organizeAssistantItem(base) : base;
     const prev = out[out.length - 1];
-    if (item.role === "assistant" && prev?.role === "assistant") out[out.length - 1] = mergeAssistant(prev, item);
+    if (!item.note && !prev?.note && item.role === "assistant" && prev?.role === "assistant") out[out.length - 1] = mergeAssistant(prev, item);
     else out.push(item);
   }
   return out;
@@ -424,7 +436,8 @@ export function reduceChat(state: ChatState, action: ChatAction): ChatState {
       }
       const next = applyEvent(state, action.event);
       if (action.event.type === "error") {
-        return { ...finishStreaming(next, false), questions };
+        const failed = mutateStreaming(next, (item) => ({ ...item, shareInterrupted: true }));
+        return { ...finishStreaming(failed, false), questions };
       }
       return questions === state.questions ? next : { ...next, questions };
     }

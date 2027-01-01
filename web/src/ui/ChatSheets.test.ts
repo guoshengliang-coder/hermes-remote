@@ -89,6 +89,14 @@ describe("share transcript (HG-104: the whole conversation, not only the loaded 
     expect(latest.items).toHaveLength(200);
   });
 
+  it("stops on a disconnected history instead of inventing a turn across a gap", async () => {
+    const state = reduceChat(initialChatState, { type: "history", rows: range(101, 200), hasOlder: true });
+    mount(true, state, async () => range(1, 80));
+    await settle();
+    expect(latest.items).toBeNull();
+    expect(latest.error?.code).toBe("HR-SYNC-001");
+  });
+
   it("a failed fetch is a retryable HR-SYNC-001; Retry fetches again", async () => {
     const state = reduceChat(initialChatState, { type: "history", rows: range(101, 200), hasOlder: true });
     let fail = true;

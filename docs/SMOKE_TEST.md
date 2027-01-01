@@ -564,12 +564,12 @@ Relay connection.
 8. Break the photo pipeline (pick a non-image or corrupt file if the picker allows it) and confirm
    the toast reads 无法读取所选照片，请换一张再试。 (HR-MEDIA-002) and the previous avatar stays.
 
-## Share transcript smoke test (2026-09, three formats)
+## Share transcript smoke test
 
 Device flows for the share-format picker. Pending device verification.
 
 1. **Picker appears.** 更多 › 分享对话 opens the format sheet (not the system share sheet) with
-   three rows: 文字 / Markdown 文件 / 长图. An empty conversation still shows the
+   全部对话 / 选择轮次 and 文字 / Markdown 文件 / 长图 / 网页链接 on Android. An empty conversation still shows the
    "暂无可导出的内容" toast instead of the picker.
 2. **Plain text.** Unchanged behaviour: shares as text into WeChat/mail.
 3. **Markdown file.** Share to a file-capable target (mail, cloud drive, Obsidian). The received
@@ -579,10 +579,16 @@ Device flows for the share-format picker. Pending device verification.
 4. **Image, short conversation.** Shares one PNG containing the whole conversation, rendered in
    the LIGHT theme even when the app is in dark mode, with the footer showing title + date.
    Cached inline images appear; images never downloaded show a placeholder box.
-5. **Image, long conversation.** A long transcript must NOT render: the picker closes and a toast
+5. **Image, long conversation.** A long transcript must NOT render: the picker retains the selection and a toast
    suggests the Markdown file instead. Nothing crashes and no partial image is shared.
 6. **Failure surfaces.** If file creation or rendering fails, the toast carries HR-FILE-002 or
    HR-MEDIA-003 respectively.
+
+7. **Selected turns.** Follow the device matrix in ANDROID_SMOKE.md. In Web, select turns
+   9, 7, 8 of ten, expand answers, continue, edit and remove 8. Mock Web Share and check text
+   and Markdown plus clipboard/download fallbacks on mobile and desktop. Only 7 then 9 may
+   appear, with a neutral title. Verify light/dark and large type, interrupted turns, missing
+   history, attachment-only turns and navigating away. Do not send anything externally.
 
 ## Search smoke test (2026-09 branch claude/search-v1)
 

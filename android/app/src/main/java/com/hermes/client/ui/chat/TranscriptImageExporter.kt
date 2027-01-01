@@ -63,6 +63,7 @@ internal fun OffscreenTranscriptExporter(
     messages: List<ChatMessage>,
     exportedAtMillis: Long,
     onDone: (Boolean) -> Unit,
+    stillCurrent: () -> Boolean,
     origin: com.hermes.client.ui.sessions.BotOrigin? = null,
     /**
      * What to do with the rendered image (HG-40). `null` — the default — hands it to the system
@@ -151,6 +152,7 @@ internal fun OffscreenTranscriptExporter(
                 bitmap = bitmap,
                 chooserTitle = localized(language, "分享对话长图", "Share transcript image"),
                 subject = heading,
+                stillCurrent = stillCurrent,
             )
         }.getOrDefault(false)
         onDone(ok)
