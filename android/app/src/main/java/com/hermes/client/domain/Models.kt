@@ -147,6 +147,8 @@ data class ChatMessage(
     /** Direct deliveries before tool/process media join the displayed answer. Null = unorganized. */
     val deliveredImageIds: Set<String>? = null,
     val deliveredFileIds: Set<String>? = null,
+    /** A removed context block may have contributed media before the text was projected. */
+    val omitExcerptMedia: Boolean = false,
 )
 
 /** A server-authoritative project (explicit user project or an auto git-repo/discovered project). */

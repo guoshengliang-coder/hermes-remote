@@ -46,6 +46,7 @@ export interface DisplayMessage {
   reasoning: string;
   reasoningSource?: HistoryLocator;
   tools: DisplayToolCall[];
+  shareInterrupted?: boolean;
   displayKind: string | null;
   displayMetadata: JsonObject | null;
 }
@@ -206,6 +207,8 @@ export function toDisplayMessage(row: MessageRow, index: number, toolResults: Ma
     ...(assistant && row.hr_preview?.fields.some((field) => field === "reasoning" || field === "reasoning_content")
       ? { reasoningSource: locator(row) } : {}),
     tools: assistant ? historyToolCalls(row, toolResults) : [],
+    ...(assistant && (row.finish_reason === "interrupted" || row.display_metadata?.interrupted === true)
+      ? { shareInterrupted: true } : {}),
     displayKind: nonBlank(row.display_kind),
     displayMetadata: isObject(row.display_metadata) ? (row.display_metadata as JsonObject) : null,
   };
@@ -224,7 +227,7 @@ export function parseHistory(rows: readonly MessageRow[]): DisplayMessage[] {
   return rows
     .filter((row) => !INTERNAL_TOOL_ROLES.has(row.role.toLowerCase()))
     .map((row, i) => toDisplayMessage(row, i, toolResults))
-    .filter(isRenderable);
+    .filter((m) => isRenderable(m) || m.shareInterrupted);
 }
 
 /** Block images as attachments, for UIs that render one attachment list. */

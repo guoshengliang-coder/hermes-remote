@@ -203,7 +203,7 @@ internal class TranscriptLinksViewModel @Inject constructor(
     private class PreparationError(val code: AppErrorCode) : Exception()
 
     fun prepare(key: List<String>, title: String, agent: String, cwd: String?, running: Boolean, include: Boolean, fileLabel: String, imageLabel: String,
-                stillCurrent: () -> Boolean) {
+                selection: TranscriptSelection? = null, stillCurrent: () -> Boolean) {
         if (current.value.busy) return
         if (account.value == null || account.value?.accountId != key[1] || account.value?.baseUrl != key[0]) {
             current.value = LinkState(visible = true, error = linkError(AppErrorCode.LINK_OWNER))
@@ -238,7 +238,9 @@ internal class TranscriptLinksViewModel @Inject constructor(
                 size += bytes
                 if (size > 16L * 1024 * 1024) throw PreparationError(AppErrorCode.LINK_LIMIT)
             }
-            val turns = history.mapNotNull { row ->
+            val source = if (selection == null) history else selection.linkRows(history, running)
+                ?: throw PreparationError(AppErrorCode.LINK_HISTORY)
+            val turns = source.mapNotNull { row ->
                 val safe = publicTurn(row) ?: return@mapNotNull null
                 val sources = mutableListOf<String?>()
                 val charts = mutableListOf<String>()
@@ -303,6 +305,7 @@ internal class TranscriptLinksViewModel @Inject constructor(
                     sources.takeIf { list -> list.any { it != null } }.orEmpty())
             }
             checkOwner()
+            check(selection == null || turns.size == source.size)
             check(turns.isNotEmpty() && withContext(Dispatchers.Main) { stillCurrent() })
             val draft = LinkDraft(publicText(title).take(300), device, turns, publicText(agent).trim().take(100).ifBlank { "Agent" })
             val fits = !draft.hasHtml || draft.payload().toString().toByteArray().size <= 16 * 1024 * 1024

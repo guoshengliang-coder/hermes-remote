@@ -592,18 +592,20 @@ fun ChatScreen(
     var confirmArchive by rememberSaveable(sessionId) { mutableStateOf(false) }
 
     // Share-transcript format picker + the offscreen image export it can start.
-    var shareFormatSheet by remember { mutableStateOf(false) }
-    var transcriptImageExporting by remember { mutableStateOf(false) }
+    val shareOwner = vm.chartNamespace()
+    var sharePicker by remember(shareOwner) { mutableStateOf<SharePickerState?>(null) }
+    var shareFormatSheet by remember(shareOwner) { mutableStateOf(false) }
+    var transcriptImageExporting by remember(shareOwner) { mutableStateOf(false) }
     // HG-40: format is chosen first and destination second, so the format has to outlive the sheet
     // that chose it. [shareFormat] holds it while the destination is being picked; once the target
     // picker opens, [pendingShareFormat] carries it the rest of the way.
-    var shareFormat by remember { mutableStateOf<ShareFormat?>(null) }
-    var pendingShareFormat by remember { mutableStateOf<ShareFormat?>(null) }
-    var sharePickerOpen by remember { mutableStateOf(false) }
+    var shareFormat by remember(shareOwner) { mutableStateOf<ShareFormat?>(null) }
+    var pendingShareFormat by remember(shareOwner) { mutableStateOf<ShareFormat?>(null) }
+    var sharePickerOpen by remember(shareOwner) { mutableStateOf(false) }
     // Non-null while the long image is being rendered FOR a conversation rather than for the
     // system sheet; carries the target so the sink knows where the bytes go.
-    var imageDeliveryTarget by remember { mutableStateOf<ChatLaunch?>(null) }
-    var shareImageTooLarge by remember { mutableStateOf(false) }
+    var imageDeliveryTarget by remember(shareOwner) { mutableStateOf<ChatLaunch?>(null) }
+    var preparingShare by remember(shareOwner) { mutableStateOf(false) }
     // Menu entry to the prompt list; the list itself lives in ChatMessageList, which owns the turns.
     var promptListTick by remember { mutableStateOf(0L) }
     var artifactsTick by remember { mutableStateOf(0L) }
@@ -1370,23 +1372,35 @@ fun ChatScreen(
                     vm.refreshCurrentConversation()
                 },
                 onShare = {
-                    // The format picker owns the decision now: plain text, a Markdown file, or a
-                    // rendered image.
-                    if (state.messages.none { it.text.isNotBlank() }) {
+                    if (state.messages.none { it.text.isNotBlank() || it.images.isNotEmpty() || it.files.isNotEmpty() }) {
                         android.widget.Toast.makeText(context, localized(language, "暂无可导出的内容", "Nothing to export yet"), android.widget.Toast.LENGTH_SHORT).show()
                     } else {
-                        // A shared transcript is the whole conversation, not the pages scrolled
-                        // into view (HG-104): page the rest in first — the top progress line shows
-                        // it — and only then ask for a format. A failed page shares nothing.
-                        exportScope.launch {
-                            if (vm.loadEntireHistory()) {
-                                shareFormatSheet = true
-                            } else {
-                                vm.olderHistory.value.error?.let { error ->
-                                    android.widget.Toast.makeText(
-                                        context, error.localizedMessage(language), android.widget.Toast.LENGTH_LONG,
-                                    ).show()
+                        // Complete history anchors both the whole transcript and the picker ordinals.
+                        if (!preparingShare && !transcriptImageExporting) exportScope.launch {
+                            preparingShare = true
+                            try {
+                                if (vm.loadEntireHistory()) {
+                                    val loaded = vm.state.value
+                                    val top = listState.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 1
+                                    val picker = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                        val visible = loaded.messages.organizedConversationTurns().filterNot(::isHiddenTimelineMessage)
+                                        val anchor = listMessageIndex(visible.size, top) ?: visible.lastIndex
+                                        val index = visible.take(anchor + 1).count { it.isPromptTurn() } - 1
+                                        shareTurns(loaded.messages, loaded.isGenerating || loaded.remoteRunning) to index
+                                    }
+                                    if (vm.chartNamespace() == shareOwner) {
+                                        sharePicker = SharePickerState(picker.first, picker.second)
+                                        shareFormatSheet = true
+                                    }
+                                } else {
+                                    vm.olderHistory.value.error?.let { error ->
+                                        android.widget.Toast.makeText(
+                                            context, error.localizedMessage(language), android.widget.Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
                                 }
+                            } finally {
+                                preparingShare = false
                             }
                         }
                     }
@@ -2476,61 +2490,91 @@ fun ChatScreen(
 
     // ── 分享对话: format first, then destination (HG-40, docs/SESSION_EXCHANGE_REQUIREMENTS.md §6).
     val density = androidx.compose.ui.platform.LocalDensity.current.density
-    var linkStarted by rememberSaveable(sessionId, ownerProfile, sessionDeviceId) { mutableStateOf(false) }
+    val activePicker = sharePicker
+    val excerpt = activePicker?.selection
+    val exportTitle = if (excerpt == null) sessionTitle else localized(language, "对话摘录", "Chat excerpt")
+    val exportMessages = excerpt?.messages ?: state.messages
+    fun shareCurrent(): Boolean {
+        val latest = vm.state.value
+        return shareOwner == vm.chartNamespace() && activePicker != null && sharePicker === activePicker && activePicker.selection === excerpt &&
+            (excerpt == null || (latest.historyError == null && vm.olderHistory.value.error == null &&
+                excerpt.matches(latest.messages, latest.isGenerating || latest.remoteRunning)))
+    }
+    fun validateShare(): Boolean {
+        if (shareCurrent()) return true
+        android.widget.Toast.makeText(context, com.hermes.client.data.error.AppError(
+            com.hermes.client.data.error.AppErrorCode.HISTORY_INCOMPLETE, retryable = true,
+        ).localizedMessage(language), android.widget.Toast.LENGTH_LONG).show()
+        shareFormatSheet = false
+        if (sharePicker === activePicker) sharePicker = null
+        return false
+    }
+    var linkStarted by remember(shareOwner) { mutableStateOf(false) }
     if (shareFormatSheet || linkStarted) {
         val linkVm: TranscriptLinksViewModel = hiltViewModel(key = "share-$sessionId-$ownerProfile-$sessionDeviceId")
-        val linkKey = vm.chartNamespace()
+        val linkKey = shareOwner
+        androidx.compose.runtime.DisposableEffect(linkVm, shareOwner) { onDispose { linkVm.close() } }
         val agentName = com.hermes.client.ui.components.LocalProfileIdentities.current[ownerProfile]?.displayName
             ?: com.hermes.client.ui.components.LocalRoleLabels.current[ownerProfile] ?: "Agent"
         val fileLabel = localized(language, "[附件未公开]", "[Attachment not shared]")
         val imageLabel = localized(language, "[图片未公开]", "[Image not shared]")
-        val linkTitle = sessionTitle?.takeIf { it.isNotBlank() } ?: localized(language, "对话记录", "Conversation")
+        val linkTitle = exportTitle?.takeIf { it.isNotBlank() } ?: localized(language, "对话记录", "Conversation")
         fun prepareLink(include: Boolean) {
             linkStarted = true
-            linkVm.prepare(linkKey, linkTitle, agentName, workspace?.cwd, state.isGenerating || state.remoteRunning, include, fileLabel, imageLabel) {
-                vm.chartNamespace() == linkKey
+            linkVm.prepare(linkKey, linkTitle, agentName, workspace?.cwd, state.isGenerating || state.remoteRunning, include, fileLabel, imageLabel, excerpt) {
+                shareCurrent()
             }
         }
-        TranscriptLinkDialog(linkVm, ::prepareLink)
+        if (linkStarted) {
+            val linkState by linkVm.state.collectAsStateWithLifecycle()
+            LaunchedEffect(linkState.visible) {
+                if (!linkVm.state.value.visible) {
+                    linkStarted = false
+                    sharePicker = null
+                }
+            }
+            TranscriptLinkDialog(linkVm, ::prepareLink, ::validateShare)
+        }
         if (shareFormatSheet) {
             ShareTranscriptSheet(
+                picker = requireNotNull(sharePicker),
                 onLink = {
                     shareFormatSheet = false
-                    prepareLink(true)
+                    if (validateShare()) prepareLink(true)
                 },
-                onText = { shareFormatSheet = false; shareFormat = ShareFormat.TEXT },
-                onMarkdown = { shareFormatSheet = false; shareFormat = ShareFormat.MARKDOWN },
+                onText = { shareFormatSheet = false; if (validateShare()) shareFormat = ShareFormat.TEXT },
+                onMarkdown = { shareFormatSheet = false; if (validateShare()) shareFormat = ShareFormat.MARKDOWN },
                 onImage = {
-                    shareFormatSheet = false
+                    if (!validateShare()) return@ShareTranscriptSheet
                     // Strategy A (docs/DESIGN.md §5.13): refuse an over-budget transcript HERE, before
                     // the destination question. Being asked where to send something that cannot be
                     // produced is worse than being told early.
-                    if (!transcriptImageFitsBudget(state.messages, density)) {
+                    if (!transcriptImageFitsBudget(exportMessages, density)) {
                         android.widget.Toast.makeText(
                             context,
-                            localized(
-                                language,
-                                "对话较长，长图无法完整生成，建议改用 Markdown 文件分享。",
-                                "This conversation is too long for one image — share it as a Markdown file instead.",
-                            ),
+                            com.hermes.client.data.error.AppError(
+                                com.hermes.client.data.error.AppErrorCode.TRANSCRIPT_IMAGE_FAILED, retryable = true,
+                            ).localizedMessage(language),
                             android.widget.Toast.LENGTH_LONG,
                         ).show()
                     } else {
+                        shareFormatSheet = false
                         shareFormat = ShareFormat.IMAGE
                     }
                 },
-                onDismiss = { shareFormatSheet = false },
+                onDismiss = { shareFormatSheet = false; sharePicker = null },
             )
         }
     }
 
-    val shareSubject = localized(language, "Hermes GO 对话记录", "Hermes GO chat transcript")
+    val shareSubject = if (excerpt != null) exportTitle.orEmpty() else localized(language, "Hermes GO 对话记录", "Hermes GO chat transcript")
 
     /** Hand the chosen format to the system share sheet — the behaviour that existed before HG-40. */
     fun shareOutside(format: ShareFormat) {
+        if (!validateShare()) return
         when (format) {
             ShareFormat.TEXT -> {
-                val body = transcriptText(state.messages, language, botOrigin)
+                val body = transcriptText(exportMessages, language, botOrigin)
                 val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(android.content.Intent.EXTRA_SUBJECT, shareSubject)
@@ -2539,27 +2583,30 @@ fun ChatScreen(
                 runCatching {
                     context.startActivity(android.content.Intent.createChooser(send, localized(language, "分享对话", "Share transcript")))
                 }.onFailure {
-                    android.widget.Toast.makeText(context, localized(language, "无法分享对话", "Couldn't share transcript"), android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(context, linkError(com.hermes.client.data.error.AppErrorCode.LINK_FAILED).localizedMessage(language), android.widget.Toast.LENGTH_SHORT).show()
                 }
+                sharePicker = null
             }
             ShareFormat.MARKDOWN -> {
                 val now = System.currentTimeMillis()
                 val markdown = transcriptMarkdown(
-                    title = sessionTitle,
-                    messages = state.messages,
+                    title = exportTitle,
+                    messages = exportMessages,
                     language = language,
                     exportedAtMillis = now,
-                    model = currentModel,
+                    model = currentModel.takeIf { excerpt == null },
                     origin = botOrigin,
                 )
                 exportScope.launch {
                     val ok = TranscriptShare.shareMarkdown(
                         context = context,
-                        baseName = transcriptFileBaseName(sessionTitle, now),
+                        baseName = transcriptFileBaseName(exportTitle, now),
                         markdown = markdown,
                         chooserTitle = localized(language, "分享对话", "Share transcript"),
                         subject = shareSubject,
+                        stillCurrent = ::shareCurrent,
                     )
+                    if (sharePicker === activePicker) sharePicker = null
                     if (!ok) {
                         android.widget.Toast.makeText(
                             context,
@@ -2583,19 +2630,20 @@ fun ChatScreen(
      */
     fun deliverInto(target: ChatLaunch, format: ShareFormat) {
         val targetId = target.sessionId
+        if (!validateShare()) return
         when (format) {
             ShareFormat.TEXT -> {
-                vm.deliverToSession(targetId, text = transcriptText(state.messages, language, botOrigin))
+                vm.deliverToSession(targetId, text = transcriptText(exportMessages, language, botOrigin))
                 onOpenDelivered(target)
             }
             ShareFormat.MARKDOWN -> {
                 val now = System.currentTimeMillis()
                 val markdown = transcriptMarkdown(
-                    title = sessionTitle,
-                    messages = state.messages,
+                    title = exportTitle,
+                    messages = exportMessages,
                     language = language,
                     exportedAtMillis = now,
-                    model = currentModel,
+                    model = currentModel.takeIf { excerpt == null },
                     origin = botOrigin,
                 )
                 vm.deliverToSession(
@@ -2604,7 +2652,7 @@ fun ChatScreen(
                         com.hermes.client.share.PendingShareAttachment(
                             bytes = markdown.toByteArray(Charsets.UTF_8),
                             mimeType = "text/markdown",
-                            name = transcriptAttachmentName(sessionTitle, now),
+                            name = transcriptAttachmentName(exportTitle, now),
                         ),
                     ),
                 )
@@ -2621,7 +2669,7 @@ fun ChatScreen(
         ShareDestinationSheet(
             onIntoConversation = { pendingShareFormat = format; shareFormat = null; sharePickerOpen = true },
             onSystemShare = { shareFormat = null; shareOutside(format) },
-            onDismiss = { shareFormat = null },
+            onDismiss = { shareFormat = null; shareFormatSheet = true },
         )
     }
 
@@ -2629,6 +2677,7 @@ fun ChatScreen(
         val choices by vm.profiles.collectAsStateWithLifecycle()
         NewProfileChat(choices, connState, creatingNewChat, {
             choosingNewProfile = false
+            shareFormat = pendingShareFormat
             pendingShareFormat = null
         }, shareDestination = pendingShareFormat != null,
             destinationDevice = sessionDeviceId ?: vm.newChatDevice()) { owner, turn ->
@@ -2660,7 +2709,7 @@ fun ChatScreen(
         com.hermes.client.ui.sessions.SessionPickerDialog(
             mode = com.hermes.client.ui.sessions.SessionPickerMode.Deliver,
             excludeSessionId = sessionId,
-            onCancel = { sharePickerOpen = false; pendingShareFormat = null },
+            onCancel = { sharePickerOpen = false; shareFormat = pendingShareFormat; pendingShareFormat = null },
             onPicked = { picked ->
                 sharePickerOpen = false
                 val target = picked.firstOrNull()
@@ -2678,8 +2727,9 @@ fun ChatScreen(
     if (transcriptImageExporting) {
         val target = imageDeliveryTarget
         OffscreenTranscriptExporter(
-            title = sessionTitle,
-            messages = state.messages,
+            title = exportTitle,
+            stillCurrent = ::shareCurrent,
+            messages = exportMessages,
             exportedAtMillis = remember { System.currentTimeMillis() },
             origin = botOrigin,
             // Null sink = the system share sheet, exactly as before. A target means the same
@@ -2689,10 +2739,7 @@ fun ChatScreen(
                     bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
                     out.toByteArray()
                 }
-                if (png.size > MAX_DIRECT_ATTACHMENT_BYTES) {
-                    // The height budget passed but the encoded file did not. Say the same thing
-                    // the budget gate says rather than a generic render failure.
-                    shareImageTooLarge = true
+                if (!shareCurrent() || png.size > MAX_DIRECT_ATTACHMENT_BYTES) {
                     false
                 } else {
                     vm.deliverToSession(
@@ -2701,7 +2748,7 @@ fun ChatScreen(
                             com.hermes.client.share.PendingShareAttachment(
                                 bytes = png,
                                 mimeType = "image/png",
-                                name = transcriptFileBaseName(sessionTitle, System.currentTimeMillis()) + ".png",
+                                name = transcriptFileBaseName(exportTitle, System.currentTimeMillis()) + ".png",
                             ),
                         ),
                     )
@@ -2710,22 +2757,11 @@ fun ChatScreen(
             },
             onDone = { ok ->
                 transcriptImageExporting = false
+                if (!ok && shareCurrent()) shareFormatSheet = true else sharePicker = null
                 val delivered = imageDeliveryTarget
                 imageDeliveryTarget = null
                 when {
                     ok && delivered != null -> onOpenDelivered(delivered)
-                    shareImageTooLarge -> {
-                        shareImageTooLarge = false
-                        android.widget.Toast.makeText(
-                            context,
-                            localized(
-                                language,
-                                "对话较长，长图无法完整生成，建议改用 Markdown 文件分享。",
-                                "This conversation is too long for one image — share it as a Markdown file instead.",
-                            ),
-                            android.widget.Toast.LENGTH_LONG,
-                        ).show()
-                    }
                     !ok -> android.widget.Toast.makeText(
                         context,
                         com.hermes.client.data.error.AppError(

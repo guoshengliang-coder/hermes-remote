@@ -36,6 +36,7 @@ internal fun transcriptSendIntent(url: String, title: String = "") = Intent(Inte
 internal fun TranscriptLinkDialog(
     links: TranscriptLinksViewModel,
     prepare: ((Boolean) -> Unit)? = null,
+    canPublish: () -> Boolean = { true },
 ) {
     val state by links.state.collectAsStateWithLifecycle()
     val account by links.account.collectAsStateWithLifecycle()
@@ -145,12 +146,12 @@ internal fun TranscriptLinkDialog(
                     }
                     val canShare = ready && !state.busy && state.error?.retryable != false
                     if (wechatConfigured) {
-                        OutlinedButton(onClick = { links.publish(original, interactive, wechat = true) },
+                        OutlinedButton(onClick = { if (canPublish()) links.publish(original, interactive, wechat = true) else links.close() },
                             enabled = canShare, modifier = Modifier.fillMaxWidth()) {
                             Text(l10n("生成链接并分享到微信", "Create link and share to WeChat"))
                         }
                     }
-                    Button(onClick = { links.publish(original, interactive) }, enabled = canShare,
+                    Button(onClick = { if (canPublish()) links.publish(original, interactive) else links.close() }, enabled = canShare,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                         Text(l10n("生成链接并分享", "Create link and share"))
                     }

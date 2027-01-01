@@ -5016,3 +5016,70 @@ button:disabled:has(.session-action-pending) {
 @media (prefers-reduced-motion: reduce) {
   .session-action-pending > span { animation: none; }
 }
+
+/* Share transcript — keep the count visible while browsing older prompts. */
+.share-range, .turn-next {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  justify-content: space-between;
+  margin: .5rem 1rem;
+  font-size: .875rem;
+}
+.share-range {
+  background: var(--surface-container);
+  border-radius: .875rem;
+  padding: .25rem .75rem;
+}
+.share-range span { flex: 1; overflow-wrap: anywhere; }
+.share-all { text-align: center; padding: .625rem; border-radius: .75rem; background: var(--surface-container-lowest); }
+.share-all + button { flex: 1; }
+.share-reset { margin-left: 1rem; }
+.picker-sheet.turn-picker { max-height: 90dvh; }
+.turn-picker .picker-title { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; font-size: 1.125rem; }
+.turn-picker .turn-back { order: -1; margin-left: -.75rem; }
+.turn-picker .picker-note { margin: .5rem 20px .75rem; }
+.turn-picker .picker-list { display: flex; flex-direction: column; overflow: hidden; }
+.turn-choices {
+  /* Seven default rows, including separators and metadata padding. */
+  max-height: calc(7 * (35px + 2.4140625rem));
+  --ordinal: 26px;
+  --check: 20px;
+  --gap: 12px;
+  --inset: 8px;
+  overflow: auto;
+  position: relative;
+  padding-inline: 12px;
+}
+.turn-choices > div { border-top: 1px solid color-mix(in srgb, var(--outline-variant) 50%, transparent); }
+.turn-choices .prompt-row { position: relative; gap: var(--gap); padding: 12px var(--inset); border: 0; }
+.turn-choices .prompt-index { width: var(--ordinal); height: var(--ordinal); }
+.turn-choices .prompt-row:has(:checked) .prompt-index {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.turn-choices .prompt-text { line-height: 1.375; overflow-wrap: anywhere; }
+.turn-choices .expanded { display: block; white-space: pre-wrap; }
+/* Stretch the label to the row. The preview control and checkbox retain their own click targets. */
+.turn-choices label::before { content: ""; position: absolute; inset: 0; cursor: pointer; }
+.turn-choices input { position: relative; margin: 0; flex: none; width: var(--check); height: var(--check); accent-color: var(--primary); }
+.turn-meta { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: var(--gap); margin-top: 4px;
+  font-size: .75rem; line-height: 1.5; color: var(--on-surface-variant); }
+.turn-meta .show-answer { position: relative; font: inherit; font-weight: 500; color: var(--primary); padding: 3px 0; }
+.turn-preview {
+  margin: 0 calc(var(--inset) + var(--check) + var(--gap)) 12px calc(var(--inset) + var(--ordinal) + var(--gap));
+  background: var(--surface-container);
+  padding: 10px;
+  border-radius: 10px;
+  font-size: .875rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.turn-preview p { margin: 0; }
+.turn-preview p + p { margin-top: .5rem; }
+.turn-next { margin-inline: 20px; }
+.turn-next .primary-button { width: auto; height: auto; min-height: 3rem; padding: .5rem 1rem; border-radius: 2rem; }
+@media (max-width: 360px) {
+  .turn-next { font-size: .75rem; gap: .25rem; margin-inline: .65rem; }
+  .turn-next .primary-button { font-size: .8rem; padding-inline: .625rem; }
+}

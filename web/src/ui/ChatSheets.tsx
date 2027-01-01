@@ -4,7 +4,8 @@ import { copyText } from "../app/clipboard";
 import { useApp } from "../app/store";
 import { historySyncError } from "../chat/history";
 import { itemsWithFullHistory, type ChatItem, type ChatState } from "../chat/model";
-import { turnGroups } from "../chat/turns";
+import { shareTurns, selectedRows, turnRange, type ShareTurn } from "../chat/shareTurns";
+import { promptSummary, turnGroups } from "../chat/turns";
 import { formatTimeSeparator, transcriptFileBaseName, transcriptMarkdown, transcriptText } from "../chat/transcript";
 import { appError, diagnostics, type AppError } from "../errors";
 import type { MessageRow } from "../hermes/types";
@@ -252,19 +253,20 @@ export interface ShareTranscript {
 }
 
 /**
- * What "share transcript" exports: the whole conversation (HG-104). The chat shows only the pages
+ * Both share scopes start from the whole conversation (HG-104). The chat shows only the pages
  * read so far; while older ones exist, opening the sheet fetches every stored row and rebuilds
  * the items the way the page would show them, with local turns kept as on screen.
  */
 export function useShareTranscript(open: boolean, state: ChatState, loadFull: (() => Promise<MessageRow[]>) | null): ShareTranscript {
   const needFull = open && state.older.hasMore && loadFull !== null;
-  const [rows, setRows] = useState<MessageRow[] | null>(null);
+  const [loaded, setLoaded] = useState<{epoch: number; rows: MessageRow[]} | null>(null);
+  const rows = loaded?.epoch === state.historyEpoch ? loaded.rows : null;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<AppError | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!open) {
-      setRows(null);
+      setLoaded(null);
       setError(null);
       setLoading(false);
     }
@@ -275,7 +277,7 @@ export function useShareTranscript(open: boolean, state: ChatState, loadFull: ((
     loadFull!().then(
       (all) => {
         if (!live) return;
-        setRows(all);
+        setLoaded({ epoch: state.historyEpoch, rows: all });
         setLoading(false);
       },
       (e: unknown) => {
@@ -287,17 +289,112 @@ export function useShareTranscript(open: boolean, state: ChatState, loadFull: ((
     return () => {
       live = false;
     };
-  }, [open, needFull, attempt]);
-  const items = useMemo(() => (!needFull ? state.items : rows ? itemsWithFullHistory(state, rows) : null), [needFull, rows, state]);
+  }, [open, needFull, attempt, state.historyEpoch]);
+  const items = useMemo(() => {
+    if (!needFull) return state.items;
+    if (!rows || !rows.length) return null;
+    const first = state.historyRows[0]?.id;
+    if (first == null || !rows.some((row) => row.id === first) ||
+        rows.some((row) => row.id == null) || state.historyRows.some((row) => row.id == null)) return null;
+    return itemsWithFullHistory(state, rows);
+  }, [needFull, rows, state]);
+  if (needFull && rows && !items) return {
+    items: null, loading: false, error: appError("HR-SYNC-001"),
+    retry: () => { setLoaded(null); setAttempt((n) => n + 1); },
+  };
   return { items, loading: needFull && !rows && loading, error: needFull && !rows ? error : null, retry: () => setAttempt((n) => n + 1) };
 }
 
-export function ShareSheet({ title, transcript, onClose }: { title: string | null; transcript: ShareTranscript; onClose: () => void }) {
+export function ShareSheet({ title: originalTitle, transcript, onClose, currentKey, running = false, bot = false }: {
+  title: string | null; transcript: ShareTranscript; onClose: () => void; currentKey?: string | null; running?: boolean; bot?: boolean;
+}) {
+  function preview(row: ChatItem) {
+    const files = [...row.attachments.filter(a => a.kind === "download").map(a => a.name), ...(row.localFiles ?? [])];
+    const images = row.images.length + (row.localImages?.length ?? 0) + row.attachments.filter(a => a.kind === "image").length;
+    return [row.text.trim(), ...files.map(name => t("附件：", "Attachment: ") + name),
+      images ? t("图片", "Images") + " ×" + images : ""].filter(Boolean).join("\n");
+  }
   const { t, language, flash } = useApp();
-  const items = transcript.items ?? [];
+  const turns = useMemo(() => shareTurns(transcript.items ?? [], running), [transcript.items, running]);
+  const [snapshot, setSnapshot] = useState<ShareTurn[] | null>(null);
+  const [checked, setChecked] = useState<number[]>([]);
+  const [confirmed, setConfirmed] = useState<ShareTurn[] | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [expanded, setExpanded] = useState<number[]>([]);
+  const list = useRef<HTMLDivElement>(null);
+  const scroll = useRef<number | null>(null);
+  const selected = useMemo(() => confirmed ? selectedRows(turns, confirmed) : null, [turns, confirmed]);
+  const stale = confirmed && !selected;
+  const title = confirmed ? t("对话摘录", "Chat excerpt") : originalTitle;
+  const items = confirmed ? selected ?? [] : transcript.items ?? [];
+  const blank = !!confirmed && items.some((i) => !i.text.trim());
+  const imageOnly = blank && items.some((i) => !i.text.trim() && !i.localFiles?.length && !i.attachments.some((a) => a.kind === "download"));
+  const range = confirmed && turnRange(confirmed, language);
+  const flip = (values: number[], n: number) => values.includes(n) ? values.filter((x) => x !== n) : [...values, n];
+  function edit() {
+    if (!snapshot) setSnapshot(turns);
+    setPicking(true);
+  }
+  function leavePicker() {
+    scroll.current = list.current?.scrollTop ?? null;
+    setPicking(false);
+  }
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!picking || !el || !snapshot) return;
+    const current = snapshot.findIndex((turn) => turn.rows[0]?.key === currentKey);
+    const row = el.children[Math.max(0, current - 2)] as HTMLElement | undefined;
+    el.scrollTop = scroll.current ?? (row?.offsetTop ?? 0);
+  }, [picking, snapshot, currentKey]);
+
+  if (picking && snapshot) return (
+    <Sheet title={t("选择轮次", "Select turns")} closeLabel={t("关闭", "Close")} onClose={onClose}
+      wide className="turn-picker"
+      titleAccessory={<span class="prompt-count">{t(`${snapshot.length} 轮`, `${snapshot.length} turns`)}</span>}
+      headerAction={<button type="button" class="icon-button turn-back" aria-label={t("返回", "Back")} onClick={leavePicker}><BackIcon /></button>}>
+      <p class="picker-note">{snapshot.some((turn) => turn.complete)
+        ? t("勾选提问，将一并分享对应的回复。", "Select prompts to include their replies.")
+        : t("暂无已完成的问答", "No completed turns yet")}</p>
+      <div class="turn-choices" ref={list}>
+        {snapshot.map(({ rows, number, complete }) => {
+          const prompt = rows[0]!;
+          const open = expanded.includes(number);
+          const stamp = prompt.timestampMs == null ? "" : formatTimeSeparator(prompt.timestampMs, language);
+          const time = /^\d{2}:\d{2}$/.test(stamp) ? t(`今天 ${stamp}`, `Today ${stamp}`) : stamp;
+          const summary = promptSummary(prompt)[language];
+          const id = `share-turn-${number}`;
+          return <div key={number}>
+            <div class="prompt-row">
+              <span class="prompt-index mono">{number}</span>
+              <div class="prompt-content">
+                <label for={id} class={open ? "prompt-text expanded" : "prompt-text"}>{open ? preview(prompt) : summary}</label>
+                <div class="turn-meta">
+                  {time && <span>{time}</span>}
+                  {complete ? <button type="button" class="show-answer" aria-expanded={open} onClick={() => setExpanded(flip(expanded, number))}>
+                    {open ? t("收起回复", "Hide reply") : t("查看回复", "View reply")}
+                  </button> : <span>{t("问答未完成", "Incomplete")}</span>}
+                </div>
+              </div>
+              <input id={id} type="checkbox" aria-label={t(`第 ${number} 轮，${summary}`, `Turn ${number}, ${summary}`)}
+                disabled={!complete} checked={checked.includes(number)} onChange={() => setChecked(flip(checked, number))} />
+            </div>
+            {open && <div class="turn-preview">{rows.slice(1).map(row => <p key={row.key}>{preview(row)}</p>)}</div>}
+          </div>;
+        })}
+      </div>
+      <div class="turn-next">
+        <span aria-live="polite">{t(`已选 ${checked.length} / ${snapshot.length} 轮`, `${checked.length} / ${snapshot.length} selected`)}</span>
+        <button type="button" class="primary-button" disabled={!checked.length} onClick={() => {
+          setConfirmed(snapshot.filter((turn) => checked.includes(turn.number)));
+          leavePicker();
+        }}>{t(`下一步（${checked.length} 轮）`, `Next (${checked.length})`)}</button>
+      </div>
+    </Sheet>
+  );
 
   async function shareText() {
-    const text = transcriptText(items, language);
+    if (stale || !transcript.items || blank) return;
+    const text = transcriptText(items, language, bot && !!confirmed);
     onClose();
     if (!text) return flash(t("暂无可导出的内容", "Nothing to export yet"));
     if (typeof navigator.share === "function") {
@@ -312,8 +409,9 @@ export function ShareSheet({ title, transcript, onClose }: { title: string | nul
   }
 
   async function shareMarkdown() {
+    if (stale || !transcript.items || imageOnly) return;
     const now = Date.now();
-    const md = transcriptMarkdown(title, items, language, now);
+    const md = transcriptMarkdown(title, items, language, now, bot && !!confirmed);
     onClose();
     if (!md) return flash(t("暂无可导出的内容", "Nothing to export yet"));
     const name = `${transcriptFileBaseName(title, now)}.md`;
@@ -346,8 +444,25 @@ export function ShareSheet({ title, transcript, onClose }: { title: string | nul
         </div>
       ) : null}
       {transcript.error ? <ErrorNotice error={transcript.error} language={language} onRetry={transcript.retry} variant="inline" /> : null}
-      <SheetAction label={t("文字", "Plain text")} hint={t("系统分享，或复制到剪贴板", "System share, or copy to the clipboard")} disabled={!transcript.items} onClick={() => void shareText()} />
-      <SheetAction label={t("Markdown 文件", "Markdown file")} hint={t("保留代码块、表格和列表", "Keeps code blocks, tables and lists")} disabled={!transcript.items} onClick={() => void shareMarkdown()} />
+      {stale && transcript.items && !transcript.error ? <ErrorNotice error={appError("HR-SYNC-001")} language={language} onRetry={() => {
+        scroll.current = null;
+        setChecked([]); setExpanded([]); setSnapshot(turns); setPicking(true);
+      }} /> : null}
+      {confirmed ? <>
+        <div class="share-range">
+          <span>{t(`已选 ${confirmed.length} 轮 · 第 ${range} 轮`, `Selected ${confirmed.length} · ${range}`)}</span>
+          <button class="text-button" type="button" onClick={edit}>{t("修改", "Edit")}</button>
+        </div>
+        <button class="text-button share-reset" type="button" onClick={() => setConfirmed(null)}>{t("切换为全部对话", "Switch to entire chat")}</button>
+      </> : <div class="share-range">
+        <span class="share-all">{t("全部对话", "Entire chat")}</span>
+        <button class="text-button" type="button" disabled={!transcript.items} onClick={edit}>{t("选择轮次", "Select turns")}</button>
+      </div>}
+      {blank && <p class="picker-note">{imageOnly
+        ? t("含纯图片消息，网页端无法完整导出。请修改选区或在安卓端分享长图。", "Image-only message. Edit the selection or share as an image on Android.")
+        : t("含纯附件消息，请用 Markdown 保留文件名。", "Use Markdown to retain file names for attachment-only messages.")}</p>}
+      <SheetAction label={t("文字", "Plain text")} hint={t("系统分享，或复制到剪贴板", "System share, or copy to the clipboard")} disabled={!transcript.items || !!stale || blank} onClick={() => void shareText()} />
+      <SheetAction label={t("Markdown 文件", "Markdown file")} hint={t("保留代码块、表格和列表", "Keeps code blocks, tables and lists")} disabled={!transcript.items || !!stale || imageOnly} onClick={() => void shareMarkdown()} />
     </Sheet>
   );
 }

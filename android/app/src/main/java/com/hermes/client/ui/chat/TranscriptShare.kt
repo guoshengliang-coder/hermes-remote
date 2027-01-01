@@ -16,7 +16,7 @@ import java.io.File
  *
  * The cache dir is already declared to the provider (`file_paths.xml` grants all of cache-path),
  * so no manifest change is needed. Files are disposable: the OS reclaims the cache, and each
- * export overwrites its own timestamped name.
+ * export gets its own directory.
  *
  * `false` means a genuine failure the caller should report. Cancellation is NOT a failure and is
  * rethrown: swallowing it here reported "couldn't export" for work that was merely abandoned, and
@@ -25,7 +25,8 @@ import java.io.File
  */
 internal object TranscriptShare {
     private fun exportDir(context: Context): File =
-        File(context.cacheDir, "transcripts").apply { mkdirs() }
+        // An older URI must never resolve to another excerpt exported in the same second.
+        File(context.cacheDir, "transcripts/${java.util.UUID.randomUUID()}").apply { mkdirs() }
 
     /** Writes [markdown] as `<baseName>.md` and opens the system share sheet. Returns false on failure. */
     suspend fun shareMarkdown(
@@ -34,6 +35,7 @@ internal object TranscriptShare {
         markdown: String,
         chooserTitle: String,
         subject: String,
+        stillCurrent: () -> Boolean,
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             val file = File(exportDir(context), "$baseName.md")
@@ -49,6 +51,7 @@ internal object TranscriptShare {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             withContext(Dispatchers.Main) {
+                check(stillCurrent())
                 context.startActivity(Intent.createChooser(intent, chooserTitle))
             }
             true
@@ -66,6 +69,7 @@ internal object TranscriptShare {
         bitmap: Bitmap,
         chooserTitle: String,
         subject: String,
+        stillCurrent: () -> Boolean,
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             val file = File(exportDir(context), "$baseName.png")
@@ -79,6 +83,7 @@ internal object TranscriptShare {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             withContext(Dispatchers.Main) {
+                check(stillCurrent())
                 context.startActivity(Intent.createChooser(intent, chooserTitle))
             }
             true

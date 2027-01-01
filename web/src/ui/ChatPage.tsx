@@ -460,11 +460,14 @@ export function ChatPage({ sessionId, profileHint }: { sessionId: string | null;
     }
     return tops;
   }
-  function openPrompts() {
+  function rememberPromptPosition() {
     const groups = turnGroups(stateRef.current.items);
     const el = scroller.current;
     const current = stick.current ? groups.at(-1) : el ? currentTurnGroup(groups, groupTops(el, groups), el.scrollTop) : undefined;
     setPromptPosition(current?.key);
+  }
+  function openPrompts() {
+    rememberPromptPosition();
     setPromptsOpen(true);
   }
   const promptHistory = usePromptHistory(promptsOpen || artifactsOpen, Boolean(storedId), state,
@@ -758,7 +761,11 @@ export function ChatPage({ sessionId, profileHint }: { sessionId: string | null;
           ? t("正在连接…", "Connecting…")
           : "";
 
-  const shareTranscript = useShareTranscript(shareOpen, state, storedId ? () => sessionRef.current?.loadFullHistory() ?? Promise.resolve([]) : null);
+  const shareHistory = useShareTranscript(shareOpen, state, storedId ? () => sessionRef.current?.loadFullHistory() ?? Promise.resolve([]) : null);
+  const shareTranscript = storedId && (state.historyError || !state.historyLoaded) ? {
+    items: null, loading: !state.historyError, error: state.historyError,
+    retry: () => { void sessionRef.current?.loadHistory(); },
+  } : shareHistory;
 
   const hits = useMemo(() => (searchOpen ? searchHits(state.items, searchQuery) : []), [searchOpen, searchQuery, state.items]);
   useEffect(() => setSearchFocus(hits.length ? hits.length - 1 : 0), [searchQuery]);
@@ -870,7 +877,7 @@ export function ChatPage({ sessionId, profileHint }: { sessionId: string | null;
                 <RefreshIcon size={18} />
                 {t("刷新对话", "Refresh conversation")}
               </button>
-              <button type="button" role="menuitem" class="menu-item with-icon" onClick={() => { setMenuOpen(false); setShareOpen(true); }}>
+              <button type="button" role="menuitem" class="menu-item with-icon" onClick={() => { setMenuOpen(false); rememberPromptPosition(); setShareOpen(true); }}>
                 <ShareIcon size={18} />
                 {t("分享对话", "Share transcript")}
               </button>
@@ -1122,7 +1129,7 @@ export function ChatPage({ sessionId, profileHint }: { sessionId: string | null;
           onClose={() => setPromptsOpen(false)}
         />
       ) : null}
-      {shareOpen ? <ShareSheet title={storedId ? title : null} transcript={shareTranscript} onClose={() => setShareOpen(false)} /> : null}
+      {shareOpen ? <ShareSheet bot={Boolean(botRow)} key={viewKey} currentKey={promptPosition} running={state.generating} title={storedId ? title : null} transcript={shareTranscript} onClose={() => setShareOpen(false)} /> : null}
       {userMenu ? (
         <UserMenuSheet
           item={userMenu}

@@ -46,9 +46,10 @@ export function greetingForHour(hour: number, language: Language, name?: string 
   return zh ? `${base}，${who}` : `${base}, ${who}`;
 }
 
-function roleLabel(item: ChatItem, language: Language): string {
+function roleLabel(item: ChatItem, language: Language, bot: boolean): string {
   const zh = language !== "en";
   if (item.role === "system") return zh ? "系统" : "System";
+  if (item.role === "user" && bot) return zh ? "对方" : "Them";
   if (item.role === "user") return zh ? "你" : "You";
   return zh ? "助手" : "Assistant";
 }
@@ -58,10 +59,10 @@ function exportable(items: readonly ChatItem[]): ChatItem[] {
 }
 
 /** Plain, role-labelled transcript; bodies verbatim (Markdown kept); blank turns skipped. */
-export function transcriptText(items: readonly ChatItem[], language: Language): string {
+export function transcriptText(items: readonly ChatItem[], language: Language, bot = false): string {
   return exportable(items)
     .filter((i) => i.text.trim())
-    .map((i) => `${roleLabel(i, language)}:\n${i.text}`)
+    .map((i) => `${roleLabel(i, language, bot)}:\n${i.text}`)
     .join("\n\n");
 }
 
@@ -74,7 +75,7 @@ function stamp(ms: number, withSeconds: boolean): string {
 }
 
 /** A Markdown document: title, one provenance line, one `##` section per turn. "" when empty. */
-export function transcriptMarkdown(title: string | null, items: readonly ChatItem[], language: Language, exportedAtMs: number): string {
+export function transcriptMarkdown(title: string | null, items: readonly ChatItem[], language: Language, exportedAtMs: number, bot = false): string {
   const zh = language !== "en";
   const body = exportable(items).filter((i) => i.text.trim() || i.attachments.some((a) => a.kind === "download") || i.localFiles?.length);
   if (!body.length) return "";
@@ -83,7 +84,7 @@ export function transcriptMarkdown(title: string | null, items: readonly ChatIte
   for (const item of body) {
     const files = [...item.attachments.filter((a) => a.kind === "download").map((a) => a.name), ...(item.localFiles ?? [])];
     const parts = [item.text.trim(), ...files.map((name) => `${zh ? "附件：" : "Attachment: "}${name}`)].filter(Boolean);
-    out += `\n## ${roleLabel(item, language)}\n\n${parts.join("\n\n")}\n`;
+    out += `\n## ${roleLabel(item, language, bot)}\n\n${parts.join("\n\n")}\n`;
   }
   return out;
 }

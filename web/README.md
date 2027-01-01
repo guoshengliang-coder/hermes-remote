@@ -1,3 +1,5 @@
+Share transcript defaults to the entire chat. Select turns to combine completed questions and replies in conversation order under a neutral excerpt title. Web exports text or Markdown through the existing share, copy and download paths. See ../docs/SMOKE_TEST.md.
+
 HG-296 reads pins from the selected Hermes backend. While the list is visible it checks
 every 15 seconds under normal conditions. Old local pins are offered for explicit import,
 which affects everyone sharing that Mac and profile. Unmatched records are never uploaded.
