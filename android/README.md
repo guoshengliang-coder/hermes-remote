@@ -590,6 +590,7 @@ remain in `docs/ANDROID_SMOKE.md`; Web scope is being clarified against the appr
   never invents an outcome; only thirty silent minutes plus two failed probes mark a run
   interrupted, so a row cannot spin forever after the Mac disappears. Manual refresh no longer
   queues behind a run: it asks first and reports「运行已结束」or「仍在运行 · 已运行 N 分钟」.
+- Version 0.1.229 修复分享预览中透明背景图表在深色模式下文字看不清的问题。
 - Version 0.1.228 聊天和分享页逐条显示时间，跨日分组。分享链接使用会话名称，提问以气泡展示。
 - Version 0.1.227 支持勾选多轮问答并按原顺序分享，展开后可以核对回复、附件和图片数量。
 - Version 0.1.226 修复会话中断误报完成、回复和工具过程消失、列表刷新反复提示，以及通知角标和已读提醒重复出现的问题。
@@ -1423,7 +1424,7 @@ Gradle keeps its canonical APK at `app/build/outputs/apk/debug/app-debug.apk`. A
 build, the tester-facing APK is staged automatically as:
 
 ```text
-app/build/outputs/apk/distribution/debug/Hermes-Remote-0.1.228-debug.apk
+app/build/outputs/apk/distribution/debug/Hermes-Remote-0.1.229-debug.apk
 ```
 
 For every APK distributed to testers, increment `appVersionName` by one patch version and

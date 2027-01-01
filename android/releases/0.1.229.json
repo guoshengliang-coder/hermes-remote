@@ -1,0 +1,6 @@
+{
+  "channel": "internal",
+  "releaseNotes": [
+    "修复分享预览中部分 HTML 图表在深色模式下文字看不清的问题，保留图表原有配色。"
+  ]
+}
