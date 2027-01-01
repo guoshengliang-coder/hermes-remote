@@ -52,6 +52,9 @@ Excluding pictures removes both. Existing links with only JPEGs need a new share
 The reader requests cN as inert text and sends it to a fixed, opaque sandbox using a one-time
 message channel. Keep the frame CSP separate from the reader CSP. No native bridge, origin
 access or remote libraries. Use self-contained HTML. A timeout retains the static image.
+The sandbox checks the document and body backgrounds before showing an interactive chart
+and on theme changes. For transparent charts with light sRGB body text it supplies dark paper
+without editing the stored HTML, series colors or static image. Explicit backgrounds take priority.
 Readers can switch back to the snapshot at any time. The assistant field chartHtml aligns
 with chartOffsets and uses null for static slots. Page JSON exposes only embedded image indices.
 

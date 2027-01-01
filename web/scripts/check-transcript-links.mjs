@@ -29,7 +29,7 @@ try {
     for (const local of [true, false]) {
       const root = local ? "android/app/src/main/assets/share-reader/" : "web/dist/";
       const page = await browser.newPage({viewport:{width,height:780},colorScheme});
-      let brokenChart;
+      let brokenChart, themeChart;
       const host = local ? "https://reader.invalid" : origin;
       const entry = record.url.replace(origin, host);
       const failures = [];
@@ -40,7 +40,7 @@ try {
         if (url.pathname.startsWith("/v2/public-links/")) {
           const [, , , token,part] = url.pathname.split("/");
           try {
-            if (brokenChart && part==="c0") return route.fulfill({contentType:"text/plain",body:brokenChart});
+            if (part==="c0" && (brokenChart || themeChart)) return route.fulfill({contentType:"text/plain",body:brokenChart || themeChart});
             const value = await links.read(token,part);
             if (local && part==="p0") value.messages[1].localCharts = messages[1].images;
             if (local && part==="i0") failures.push("offline chart requested an image");
@@ -88,6 +88,33 @@ try {
         await page.waitForFunction(n=>document.querySelectorAll("article").length>=n,n,{timeout:5000});
       }
       assert.equal(await page.locator("article").count(),103);
+      if (colorScheme === "dark") {
+        const body = page.frameLocator("iframe").locator("body");
+        const background = () => body.evaluate(el => getComputedStyle(el.ownerDocument.documentElement).backgroundColor);
+        const transparent = "rgba(0, 0, 0, 0)";
+        // Fixed dark ink on a transparent chart needs its original white backing.
+        assert.equal(await background(), transparent);
+        themeChart = `<style>body{color:#172b42}@media(prefers-color-scheme:dark){body{color:#e4edf6}}</style>
+          <body style="background:transparent"><p>日期</p><button style="background:#06745b;color:white">收入</button>`;
+        await page.reload();
+        await page.waitForSelector("iframe:not(.waiting)", {timeout:5000});
+        assert.equal(await background(), "rgb(15, 18, 23)");
+        assert.equal(await chart.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(6, 116, 91)");
+        await page.locator("iframe").scrollIntoViewIfNeeded({timeout:3000});
+        const frame = page.frames().find(f => f.url().endsWith("/app/chart-frame.html"));
+        for (const theme of ["light","dark"]) {
+          await page.emulateMedia({colorScheme:theme});
+          await frame.waitForFunction(color => getComputedStyle(document.documentElement).backgroundColor === color,
+            theme === "light" ? transparent : "rgb(15, 18, 23)", {polling:50,timeout:3000});
+        }
+        for (const css of ["body{background:#263342}", "html{background:#263342}", "body{background:linear-gradient(#222,#444)}"]) {
+          themeChart = `<style>body{color:white}${css}</style><p>日期</p>`;
+          await page.reload();
+          await page.waitForSelector("iframe:not(.waiting)", {timeout:5000});
+          assert.equal(await background(), css.startsWith("html{background:#") ? "rgb(38, 51, 66)" : transparent);
+        }
+        themeChart = undefined;
+      }
       if (!local && colorScheme==="dark") {
         for (brokenChart of [
           '<img width="40" height="40" src="data:image/png;base64,AA=="><canvas hidden></canvas>',
