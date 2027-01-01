@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
@@ -1310,7 +1313,11 @@ fun ChatMessageList(
                 // 重新生成 stays on the latest turn only, through canRegenerate.
                 val showAssistantActions = true
                 val smoothLiveResize = index == displayMessages.lastIndex && presenting
-                val previousTs = if (index > 0) displayMessages[index - 1].timestamp else null
+                val timestamp = msg.timestamp?.takeIf { msg.role != Role.SYSTEM && timelineNoteFor(msg) == null }
+                val previousTs = if (timestamp == null) null else (index - 1 downTo 0).firstNotNullOfOrNull { i ->
+                    val prior = displayMessages[i]
+                    prior.timestamp?.takeIf { prior.role != Role.SYSTEM && timelineNoteFor(prior) == null }
+                }
                 val turnAnchorKey = "${msg.id}:turn"
                 val turnViewport = LocalChatViewportController.current
                 val latestReply = reversed == 0 && msg.role == Role.ASSISTANT
@@ -1355,15 +1362,15 @@ fun ChatMessageList(
                             }
                         },
                 ) {
-                    if (showsTimeSeparator(previousTs, msg.timestamp)) {
-                        Text(
-                            text = formatTimeSeparator(msg.timestamp ?: 0L, language),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .padding(bottom = 10.dp),
-                        )
+                    if (timestamp != null && showsTimeSeparator(previousTs, timestamp)) {
+                        Row(Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            HorizontalDivider(Modifier.weight(1f))
+                            Text(chatDay(timestamp, language), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            HorizontalDivider(Modifier.weight(1f))
+                        }
                     }
                     MessageBubble(
                         msg,
@@ -1733,7 +1740,11 @@ private fun MessageBubble(
         LocalTurnIsCurrentHit provides (searchContext != null && searchContext.currentMessageId == msg.id),
     ) {
         when (msg.role) {
-            Role.USER -> UserBubble(msg, onEditResend, onOpenImage, onFileOpen, onFileShare, landingAlpha = landingAlpha, onRetrySend = onRetrySend, onCheckDelivery = onCheckDelivery, onRemoveUnknownNotice = onRemoveUnknownNotice, deliveryRecovery = deliveryRecovery, onDiscardSend = onDiscardSend, sendDiagnostic = sendDiagnosticFor(msg.id), sendErrorCode = sendErrorCodeFor(msg.id))
+            Role.USER -> {
+                UserBubble(msg, onEditResend, onOpenImage, onFileOpen, onFileShare, landingAlpha = landingAlpha, onRetrySend = onRetrySend, onCheckDelivery = onCheckDelivery, onRemoveUnknownNotice = onRemoveUnknownNotice, deliveryRecovery = deliveryRecovery, onDiscardSend = onDiscardSend, sendDiagnostic = sendDiagnosticFor(msg.id), sendErrorCode = sendErrorCodeFor(msg.id))
+                if (msg.timestamp != null) Row(Modifier.fillMaxWidth().padding(top = 5.dp, end = 3.dp),
+                    horizontalArrangement = Arrangement.End) { MessageTime(msg.timestamp) }
+            }
             else -> if (!interrupted || msg.text.isNotBlank() || msg.tools.isNotEmpty() ||
                 msg.thinking.isNotBlank() || msg.images.isNotEmpty() || msg.files.isNotEmpty()
             ) AssistantTurn(
@@ -2553,16 +2564,24 @@ internal fun AssistantTurn(
             // An error turn gets the row too, trimmed to 复制 + ⋯: with the long-press menu gone,
             // the row is the only way left to its 重新生成 / 换个模型重试 (HG-95).
             val showCompletedActions = showActions && !msg.isStreaming && msg.text.isNotBlank()
+            if (!msg.isStreaming && !showCompletedActions && msg.timestamp != null &&
+                (msg.images.isNotEmpty() || msg.files.isNotEmpty() || msg.tools.isNotEmpty() || msg.thinking.isNotBlank())) {
+                MessageTime(msg.timestamp)
+            }
             if (msg.isStreaming || showCompletedActions) Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("turn-footer-${msg.id}")) {
                 if (msg.isStreaming) {
                     // Full status may be tall. Release that space when prose replaces it; only
                     // the compact indicator/action-row minimum remains.
                     RunningStatusLine(msg)
                 } else {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth().align(Alignment.BottomStart),
-                    verticalAlignment = Alignment.CenterVertically,
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
+                    msg.timestamp?.let {
+                        MessageTime(it)
+                        VerticalDivider(Modifier.padding(start = 12.dp, end = 4.dp).height(14.dp))
+                    }
                     IconButton(
                         onClick = { copyToClipboard(msg.text, clipboard, context, localized(language, "已复制", "Copied")) },
                         modifier = Modifier.size(40.dp),
@@ -2928,6 +2947,30 @@ private val NESTED_AUTOLINK_PARENTS = setOf(
 // straight left edge instead of stepping right at item 10 — and it has to keep clearing it when
 // the reader turns the system font up.
 private val MD_MARKER_WIDTH = 28.sp
+
+private val messageClock = java.time.format.DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.US)
+
+@Composable
+private fun MessageTime(timestamp: Long) {
+    val time = java.time.Instant.ofEpochMilli(timestamp).atZone(java.time.ZoneId.systemDefault())
+    Text(time.format(messageClock), style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+private fun chatDay(timestamp: Long, language: com.hermes.client.ui.localization.AppLanguage): String {
+    val zone = java.time.ZoneId.systemDefault()
+    val date = java.time.Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()
+    val today = java.time.LocalDate.now(zone)
+    val prefix = when (date) {
+        today -> localized(language, "今天 · ", "Today · ")
+        today.minusDays(1) -> localized(language, "昨天 · ", "Yesterday · ")
+        else -> ""
+    }
+    val year = prefix.isEmpty() && date.year != today.year
+    val zh = if (year) "yyyy 年 M 月 d 日" else "M 月 d 日"
+    val en = if (year) "MMM d yyyy" else "MMM d"
+    return prefix + date.format(java.time.format.DateTimeFormatter.ofPattern(localized(language, zh, en), java.util.Locale.US))
+}
 
 /** "14:32" today, "昨天 14:32" yesterday, "8月30日 14:32" this year, full date otherwise. */
 internal fun formatTimeSeparator(ts: Long, language: com.hermes.client.ui.localization.AppLanguage): String {

@@ -18,9 +18,12 @@ retrying or explicitly excluding images. Images are bounded JPEG copies, not ori
 
 For an excerpt, Android first checks the selected questions and answers against persisted
 row IDs, order and content. A missing or changed row stops preparation with HR-SNAPSHOT-002.
-Only matching rows enter public redaction, image and chart preparation. The title is
-“Chat excerpt” (对话摘录). Earlier text quoted within an answer remains part of that answer.
+Only matching rows enter public redaction, image and chart preparation. New links for either scope expose the redacted session title in the preview, card and reader.
+Unnamed chats fall back to “Chat excerpt” (对话摘录). Existing snapshots retain their titles.
+The title may reveal context outside the selected turns. Earlier text quoted within an answer remains part of that answer.
 Inspect the preview before publishing. The same ownership, size and revocation rules apply.
+
+Messages may include timestampMs (Unix milliseconds, rounded down to a minute before sharing). Android uses persisted message times. Public and offline readers group dates in the reader’s local zone, even across pages. Missing times stay hidden. Older gateways ignore this field. Deploy Gateway and the reader before relying on public time display.
 
 ## Local preview and chart snapshots
 
@@ -76,7 +79,7 @@ account. A public page is not an authenticated transcript or a proof of authorsh
 
 | Request | Response |
 | --- | --- |
-| POST /v2/transcript-links with UUID Idempotency-Key, known Content-Length, JSON deviceId, title, optional agent and ordered messages of role, text, images (base64 JPEG strings) | id, title, created (epoch ms), count and url. Same operation and bytes return the same record. Conflicting reuse or revoked operation fails. |
+| POST /v2/transcript-links with UUID Idempotency-Key, known Content-Length, JSON deviceId, title, optional agent and ordered messages of role, text, optional timestampMs, images (base64 JPEG strings) | id, title, created (epoch ms), count and url. Same operation and bytes return the same record. Conflicting reuse or revoked operation fails. |
 | GET /v2/transcript-links | items sorted newest first, limited by the 100 active shares per account. Check this list after an ambiguous network result before creating another link. |
 | DELETE /v2/transcript-links/{id} | 204 for revocation by creating account. Unknown and unauthorized shares unavailable. |
 | GET /s/{id}.{nonce} on go.mrlgs.net | Server-rendered metadata and reader shell. Revoked links return 404. No account controls or app service worker. |

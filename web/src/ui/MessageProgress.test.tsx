@@ -106,3 +106,13 @@ it("loads historical reasoning only after manual expansion, without fetching it 
   expect(fullHistoryRow).toHaveBeenCalledTimes(1);
   await vi.waitFor(() => expect(host.querySelector(".reasoning-body")?.textContent).toBe("full historical reasoning"));
 });
+
+it("prints the original time by each prompt and completed reply", async () => {
+  const timestampMs = new Date(2027,0,1,9,8).getTime();
+  await draw({role:"user",text:"q",streaming:false,timestampMs});
+  expect(host.querySelector(".turn-user time")?.textContent).toBe("09:08");
+  await draw({role:"assistant",text:"reply",timestampMs});
+  expect(host.querySelector(".message-actions time")?.textContent).toBe("09:08");
+  await draw({timestampMs:null});
+  expect(host.querySelector("time")).toBeNull();
+});

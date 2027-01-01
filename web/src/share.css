@@ -7,8 +7,14 @@ header span,#count,footer { font-size:.875rem; font-weight:400; color:var(--sub)
 h1 { font-size:1.65rem; letter-spacing:-.02em; line-height:1.32; margin:1.5rem 0 .5rem }
 article { padding:1.4rem 0; border-bottom:1px solid var(--line); content-visibility:auto; contain-intrinsic-size:auto 9rem }
 article>strong { color:var(--accent); font-size:.875rem }
-article.user { background:var(--wash); border:none; padding:1rem; margin-top:1.25rem; border-radius:1rem }
-.user>strong { color:var(--sub) }
+article.user {
+  /* Size to the real text, including when off screen during pagination. */
+  content-visibility:visible; width:fit-content; max-width:82%; margin:1.25rem 0 0 auto;
+  background:var(--wash); border:none; padding:11px 16px; border-radius:22px 22px 7px 22px;
+  font-size:1.0625rem; line-height:1.47;
+}
+.user>:first-child { margin-top:0 }
+.user>:last-child { margin-bottom:0 }
 article h1,article h2,article h3 { font-size:1.15rem; line-height:1.55 }
 p { margin:.45rem 0 }
 pre, table { display:block; overflow-x:auto; max-width:100%; background:var(--wash); border-radius:.5rem; font-size:.9em }
@@ -34,3 +40,12 @@ article.charts { content-visibility:visible; position:relative }
 .charts iframe.waiting { position:absolute; visibility:hidden; pointer-events:none }
 .charts iframe[hidden],button.picture[hidden] { display:none }
 .charts iframe+button { font-size:.875rem; color:var(--accent) }
+
+.day,time { font-size:.75rem; line-height:1.5; color:var(--sub); font-variant-numeric:tabular-nums }
+.day { display:flex; align-items:center; gap:14px; margin:1.5rem 0 1rem }
+.day::before,.day::after { content:""; flex:1; height:1px; background:var(--line) }
+.day+article { margin-top:0 }
+.day+.assistant { padding-top:0 }
+.asked { display:block; text-align:right; margin:5px 3px 0 0 }
+.asked+.assistant { padding-top:14px }
+.assistant>time { margin-left:10px }

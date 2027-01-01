@@ -246,6 +246,17 @@ class ChatViewModel @Inject constructor(
 
     private val _sessionTitle = MutableStateFlow("新会话")
     val sessionTitle: StateFlow<String> = _sessionTitle.asStateFlow()
+    // A real name can equal the localized toolbar placeholder. Keep its provenance.
+    private var usingTitlePlaceholder = true
+
+    private fun setSessionTitle(raw: String?, placeholder: String) {
+        val name = displaySessionTitle(raw, fallback = "")
+        usingTitlePlaceholder = name.isEmpty()
+        _sessionTitle.value = name.ifEmpty { placeholder }
+    }
+
+    internal fun transcriptLinkTitle(fallback: String): String =
+        if (usingTitlePlaceholder) fallback else _sessionTitle.value
 
     /** The folder this chat's tools run in; [projectLabel] null = the default project. */
     data class SessionWorkspace(
@@ -335,6 +346,7 @@ class ChatViewModel @Inject constructor(
         val oldNew = localized(appLanguage, "新会话", "New session")
         val oldChat = localized(appLanguage, "会话", "Chat")
         appLanguage = language
+        if (!usingTitlePlaceholder) return
         _sessionTitle.value = when (_sessionTitle.value) {
             oldNew -> localized(language, "新会话", "New session")
             oldChat -> localized(language, "会话", "Chat")
@@ -979,7 +991,7 @@ class ChatViewModel @Inject constructor(
         draftToken = com.hermes.client.data.repository.SessionReadStore.token(profile, id, currentDeviceId)
         draftSeeded = true
         _state.value = ChatUiState(historyLoaded = true, pendingAttachments = _state.value.pendingAttachments)
-        _sessionTitle.value = localized(appLanguage, "新会话", "New chat")
+        setSessionTitle(null, localized(appLanguage, "新会话", "New chat"))
         val cached = draftDefaults?.peek(profile, device)
         _currentModel.value = cached?.model
         _currentProvider.value = cached?.provider
@@ -1191,7 +1203,7 @@ class ChatViewModel @Inject constructor(
             if (!initialTitle.isNullOrBlank()) {
                 val fallback = if (isNewSession) localized(language, "新会话", "New session")
                 else localized(language, "会话", "Chat")
-                _sessionTitle.value = displaySessionTitle(initialTitle, fallback)
+                setSessionTitle(initialTitle, fallback)
             }
             com.hermes.client.data.diagnostics.DebugLog.log("session", "reuse($id)")
             // HG-124: reuse is not a licence to serve a stale transcript forever; one throttled
@@ -1240,13 +1252,10 @@ class ChatViewModel @Inject constructor(
             runtimeStore.runtimes.value[key]?.phase == SessionRunPhase.WAITING_APPROVAL
         val cachedMeta = sessions.cachedSession(id, profile, currentDeviceId)
         val fallbackTitle = if (isNewSession) localized(language, "新会话", "New session") else localized(language, "会话", "Chat")
-        _sessionTitle.value = when {
-            !initialTitle.isNullOrBlank() -> displaySessionTitle(initialTitle, fallbackTitle)
-            cachedMeta != null -> displaySessionTitle(cachedMeta.title, fallbackTitle)
-            else -> fallbackTitle
-        }
+        val initialName = initialTitle?.takeIf { it.isNotBlank() } ?: cachedMeta?.title
+        setSessionTitle(initialName, fallbackTitle)
         // Notifications name the task by this title; keep the runtime store in step.
-        runtimeStore.setTitle(key, initialTitle?.takeIf { it.isNotBlank() } ?: cachedMeta?.title)
+        runtimeStore.setTitle(key, initialName)
         displayedRuntime = null
         _botOrigin.value = com.hermes.client.ui.sessions.botOriginOf(cachedMeta)
         val handoff = if (isNewSession && profile != null && _botOrigin.value == null)
@@ -1349,7 +1358,7 @@ class ChatViewModel @Inject constructor(
                 sessions.sessionMeta(id, profile, currentDeviceId)
             }.getOrNull()
             if (runtimeKey == key && meta != null) {
-                _sessionTitle.value = displaySessionTitle(meta.title, fallbackTitle)
+                setSessionTitle(meta.title, fallbackTitle)
                 runtimeStore.setTitle(key, meta.title)
                 if (displayedRuntime == null && (handoff == null || !meta.model.isNullOrBlank() ||
                         com.hermes.client.ui.sessions.botOriginOf(meta) != null)) {
@@ -1592,7 +1601,7 @@ class ChatViewModel @Inject constructor(
                     if (event.type == "session.title") {
                         val eventBelongsHere = event.sessionId == sessionId || event.sessionId == storedSessionId
                         if (eventBelongsHere) {
-                            event.str("title")?.let { _sessionTitle.value = displaySessionTitle(it, fallbackTitle) }
+                            event.str("title")?.let { setSessionTitle(it, fallbackTitle) }
                         } else if (event.sessionId == null) {
                             // Some gateway versions omit session_id on title events. Never apply that
                             // unscoped title directly: re-read this session's own metadata instead.
@@ -1600,7 +1609,7 @@ class ChatViewModel @Inject constructor(
                                 sessions.sessionMeta(storedSessionId, profile, currentDeviceId)
                             }.getOrNull()
                             if (this@ChatViewModel.storedSessionId == id && meta != null) {
-                                _sessionTitle.value = displaySessionTitle(meta.title, fallbackTitle)
+                                setSessionTitle(meta.title, fallbackTitle)
                             }
                         }
                     }
@@ -1691,7 +1700,7 @@ class ChatViewModel @Inject constructor(
                     }.getOrNull()
                     if (runtimeKey == key && metadata != null) {
                         val fallback = localized(appLanguage, "会话", "Chat")
-                        _sessionTitle.value = displaySessionTitle(metadata.title, fallback)
+                        setSessionTitle(metadata.title, fallback)
                         applyLiveModel(key)
                         if (displayedRuntime == null) {
                             _currentModel.value = metadata.model?.ifBlank { null }

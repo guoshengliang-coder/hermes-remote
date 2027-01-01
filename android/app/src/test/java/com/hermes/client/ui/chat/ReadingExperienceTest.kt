@@ -69,7 +69,9 @@ class ReadingExperienceTest {
         assertFalse(showsTimeSeparator(previousTs = null, ts = null))
         assertTrue(showsTimeSeparator(previousTs = null, ts = 1_000L))
         assertFalse(showsTimeSeparator(previousTs = 1_000L, ts = 1_000L + 19 * 60_000))
-        assertTrue(showsTimeSeparator(previousTs = 1_000L, ts = 1_000L + 21 * 60_000))
+        val midnight = java.time.LocalDate.of(2027, 1, 1).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        assertTrue(showsTimeSeparator(midnight - 60_000, midnight))
+        assertFalse(showsTimeSeparator(midnight, midnight + 21 * 60_000))
     }
 
     @Test fun reconciledHistoryInheritsLiveStamps() {

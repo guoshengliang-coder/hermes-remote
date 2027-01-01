@@ -352,12 +352,19 @@ function useSpeaking(key: string): boolean {
   return speaking;
 }
 
+function MessageTime({ ms }: { ms: number | null }) {
+  if (ms == null) return null;
+  const d = new Date(ms);
+  return <time class="message-time">{String(d.getHours()).padStart(2,"0")}:{String(d.getMinutes()).padStart(2,"0")}</time>;
+}
+
 function ActionRow({ item, actions }: { item: ChatItem; actions: MessageActions }) {
   const { t, flash } = useApp();
   const [feedback, setFeedback] = useState<0 | 1 | -1>(0);
   const speaking = useSpeaking(item.key);
   return (
     <div class="message-actions">
+      <MessageTime ms={item.timestampMs} />
       <button type="button" class="icon-button action-button" aria-label={t("复制回复", "Copy response")} onClick={() => void copyWithFeedback(item.text, flash, t("已复制", "Copied"))}>
         <CopyIcon size={18} />
       </button>
@@ -454,6 +461,7 @@ export function MessageView({ item, actions = {}, chartContext, previewCwd }: { 
             {item.text}
           </div>
         ) : null}
+        <MessageTime ms={item.timestampMs} />
         {item.error?.code === "HR-SESS-022" && actions.onCheckDelivery ? (
           <button type="button" class="text-button" onClick={actions.onCheckDelivery}>{t("重新核对", "Check status")}</button>
         ) : null}
@@ -492,6 +500,7 @@ export function MessageView({ item, actions = {}, chartContext, previewCwd }: { 
         </a>
       ))}
       {files.map((a) => <FileCard key={a.path} attachment={a} />)}
+      {!item.streaming && !item.text.trim() && <MessageTime ms={item.timestampMs} />}
       {item.streaming || item.interrupted || item.text.trim() ? (
         <div class="turn-footer">
           {item.streaming ? <RunningStatusLine item={{ tools: display.tools, text: display.text, reasoning: item.reasoning, timestampMs: item.timestampMs }} /> : null}

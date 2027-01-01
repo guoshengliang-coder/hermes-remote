@@ -32,6 +32,38 @@ class ChatPresentationContinuityTest {
     @get:Rule val compose = createComposeRule()
 
     @OptIn(com.github.takahirom.roborazzi.ExperimentalRoborazziApi::class)
+    @Test fun timestampsStayWithMessagesAndGroupByLocalDay() {
+        val today = java.time.LocalDate.now()
+        fun at(day: java.time.LocalDate, hour: Int, minute: Int) =
+            day.atTime(hour, minute).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val rows = listOf(
+            ChatMessage("q1", Role.USER, "这几天的情况如何？", timestamp = at(today.minusDays(1), 23, 58)),
+            ChatMessage("a1", Role.ASSISTANT, "起风这几天仍在亏损，但单日亏损已经明显收窄。", timestamp = at(today.minusDays(1), 23, 59)),
+            ChatMessage("q2", Role.USER, "昨天的数据已经出齐了吗？", timestamp = at(today, 0, 1)),
+            ChatMessage("a2", Role.ASSISTANT, "还没有。建议等今天 15 点的批次完成后再复核。", timestamp = at(today, 0, 2)),
+            ChatMessage("q3", Role.USER, "帮我对比一下 27 日和 28 日。", timestamp = at(today, 9, 8)),
+            ChatMessage("a3", Role.ASSISTANT, "28 日比 27 日少亏了 1.12 万元。", timestamp = at(today, 9, 9)),
+        )
+        compose.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.ZH) {
+                HermesTheme(darkTheme = false) {
+                    androidx.compose.material3.Surface {
+                        ChatMessageList(state = ChatUiState(messages = rows, historyLoaded = true), sessionId = "time")
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onAllNodesWithText("今天 ·", substring = true).assertCountEquals(1)
+        compose.onAllNodesWithText("昨天 ·", substring = true).assertCountEquals(1)
+        listOf("23:58", "23:59", "00:01", "00:02", "09:08", "09:09").forEach {
+            compose.onNodeWithText(it).assertIsDisplayed()
+        }
+        compose.onRoot().captureRoboImage("build/outputs/time-chat.png",
+            roborazziOptions = RoborazziOptions(taskType = RoborazziTaskType.Record))
+    }
+
+    @OptIn(com.github.takahirom.roborazzi.ExperimentalRoborazziApi::class)
     @Test fun hiddenEndShowsOneInterruptionAndKeepsPartialAnswer() {
         val rows = listOf(
             ChatMessage("u", Role.USER, "问题"),

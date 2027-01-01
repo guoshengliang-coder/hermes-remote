@@ -58,6 +58,7 @@ internal class LocalTranscript(private val draft: LinkDraft) {
                     val turn = draft.messages[i]
                     addJsonObject {
                         put("role", turn.role)
+                        turn.timestampMs?.let { put("timestampMs", it) }
                         put("text", turn.text)
                         putJsonArray("images") { for (j in offsets[i] until offsets[i+1]) add(j) }
                         // A WebView can suppress HTTPS images before the interceptor when offline.

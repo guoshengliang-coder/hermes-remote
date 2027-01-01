@@ -2518,8 +2518,8 @@ fun ChatScreen(
             ?: com.hermes.client.ui.components.LocalRoleLabels.current[ownerProfile] ?: "Agent"
         val fileLabel = localized(language, "[附件未公开]", "[Attachment not shared]")
         val imageLabel = localized(language, "[图片未公开]", "[Image not shared]")
-        val linkTitle = exportTitle?.takeIf { it.isNotBlank() } ?: localized(language, "对话记录", "Conversation")
         fun prepareLink(include: Boolean) {
+            val linkTitle = vm.transcriptLinkTitle(localized(language, "对话摘录", "Chat excerpt"))
             linkStarted = true
             linkVm.prepare(linkKey, linkTitle, agentName, workspace?.cwd, state.isGenerating || state.remoteRunning, include, fileLabel, imageLabel, excerpt) {
                 shareCurrent()

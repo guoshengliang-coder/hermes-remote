@@ -74,3 +74,36 @@ it("keeps a static fallback and marks a failed interactive preview", async () =>
   expect(document.querySelector("iframe")).toBeNull();
   reader.clear();
 });
+
+it("keeps the snapshot title and identifies questions without a visible speaker label", async () => {
+  setup();
+  const request = vi.fn().mockResolvedValue(Response.json({
+    title:"起风近期经营情况", agent:"芯芯", count:2, pages:1,
+    messages:[{role:"user", text:"这几天的情况如何？", images:[]}, row],
+  }));
+  await sharePage(document,path,request).load();
+  expect(document.title).toBe("起风近期经营情况");
+  expect(document.querySelector("h1")?.textContent).toBe(document.title);
+  const question = document.querySelector("article.user")!;
+  expect(question.textContent?.trim()).toBe("这几天的情况如何？");
+  expect(question.getAttribute("aria-label")).toBe("用户");
+  expect(document.querySelector(".assistant>strong")?.textContent).toBe("芯芯");
+});
+
+it("keeps local dates across pages, skips missing times and stays read-only", async () => {
+  setup();
+  const first = new Date(2026,11,31,23,59).getTime();
+  const q = {role:"user", text:"Q", images:[], timestampMs:first};
+  const answer = {role:"assistant", text:"A", images:[], timestampMs:first};
+  const result = (messages:unknown[]) => Response.json({title:"Chat",count:53,pages:2,messages});
+  const fetcher = vi.fn().mockResolvedValueOnce(result(Array(50).fill(q)))
+    .mockResolvedValueOnce(result([answer,{...q,timestampMs:first+60000},{...answer,timestampMs:undefined}]));
+  const reader = sharePage(document,path,fetcher);
+  await reader.load();
+  await reader.load();
+  expect(Array.from(document.querySelectorAll(".day"), el=>el.textContent)).toEqual(["2026 年 12 月 31 日","2027 年 1 月 1 日"]);
+  expect(document.querySelectorAll("time")).toHaveLength(52);
+  expect(document.querySelector(".assistant>strong+time")?.textContent).toBe("23:59");
+  expect(document.querySelectorAll(".user+time").item(50).textContent).toBe("00:00");
+  expect(document.querySelector("section button")).toBeNull();
+});

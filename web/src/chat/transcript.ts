@@ -8,11 +8,18 @@ import type { ChatItem } from "./model";
 const pad = (n: number) => String(n).padStart(2, "0");
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** A separator above a turn when it is the first stamped one or ≥ 20 minutes after the previous. */
-export function showsTimeSeparator(previousMs: number | null, ms: number | null, gapMinutes = 20): boolean {
-  if (ms === null) return false;
-  if (previousMs === null) return true;
-  return ms - previousMs >= gapMinutes * 60_000;
+export function chatDay(ms: number, language: Language, nowMs = Date.now()): string {
+  const date = new Date(ms);
+  const today = new Date(nowMs);
+  const yesterday = new Date(nowMs);
+  yesterday.setDate(today.getDate() - 1);
+  const zh = language !== "en";
+  const prefix = date.toDateString() === today.toDateString() ? (zh ? "今天" : "Today")
+    : date.toDateString() === yesterday.toDateString() ? (zh ? "昨天" : "Yesterday") : "";
+  const year = !prefix && date.getFullYear() !== today.getFullYear();
+  const label = zh ? `${year ? date.getFullYear() + " 年 " : ""}${date.getMonth()+1} 月 ${date.getDate()} 日`
+    : `${MONTHS[date.getMonth()]} ${date.getDate()}${year ? " " + date.getFullYear() : ""}`;
+  return prefix ? prefix + " · " + label : label;
 }
 
 export function formatTimeSeparator(ms: number, language: Language, nowMs = Date.now()): string {

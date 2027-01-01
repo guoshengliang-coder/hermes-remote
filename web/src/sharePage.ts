@@ -1,6 +1,6 @@
 import { renderMarkdownFragment } from "./markdown/render";
 
-interface Turn { role:"user"|"assistant"; text:string; images:number[]; chartOffsets?:number[]; embedded?:number[]; localCharts?:string[] }
+interface Turn { timestampMs?:number; role:"user"|"assistant"; text:string; images:number[]; chartOffsets?:number[]; embedded?:number[]; localCharts?:string[] }
 interface Page { agent?:string; title:string; count:number; pages:number; messages:Turn[] }
 
 export function sharePage(doc: Document, path: string, request: typeof fetch) {
@@ -15,7 +15,9 @@ export function sharePage(doc: Document, path: string, request: typeof fetch) {
   const dialog = doc.querySelector("dialog")!;
   dialog.onclick = () => dialog.close();
   let next = 0, busy = false, finished = false, epoch = 0;
+  let previousDay = "";
   function clear() {
+    previousDay = "";
     epoch++;
     doc.title = "对话分享";
     if (agent) agent.textContent = "Agent";
@@ -29,10 +31,14 @@ export function sharePage(doc: Document, path: string, request: typeof fetch) {
   }
   function turn(m: Turn, name: string) {
     const item = doc.createElement("article");
-    const speaker = doc.createElement("strong");
-    speaker.textContent = m.role === "user" ? "用户" : name;
     item.className = m.role;
-    item.append(speaker);
+    if (m.role === "user") {
+      item.setAttribute("aria-label", "用户");
+    } else {
+      const speaker = doc.createElement("strong");
+      speaker.textContent = name;
+      item.append(speaker);
+    }
     let cursor = 0;
     function prose(end: number) {
       if (end > cursor) item.append(renderMarkdownFragment(m.text.slice(cursor, end)));
@@ -150,12 +156,38 @@ export function sharePage(doc: Document, path: string, request: typeof fetch) {
       if (!page.messages.length || page.pages !== Math.ceil(page.count/50) ||
           page.messages.length !== Math.min(50, page.count - next*50)) throw new Error();
       const name = page.agent?.trim() || "Agent";
-      const items = page.messages.map(m => turn(m, name));
+      let day = previousDay;
+      const items = doc.createDocumentFragment();
+      for (const message of page.messages) {
+        const item = turn(message, name);
+        const ms = message.timestampMs;
+        if (typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0 && ms < 253402300800000) {
+          const date = new Date(ms);
+          const label = `${date.getFullYear()} 年 ${date.getMonth()+1} 月 ${date.getDate()} 日`;
+          if (label !== day) {
+            const separator = doc.createElement("div");
+            separator.className = "day";
+            separator.textContent = day = label;
+            items.append(separator);
+          }
+          const stamp = doc.createElement("time");
+          stamp.textContent = String(date.getHours()).padStart(2,"0") + ":" + String(date.getMinutes()).padStart(2,"0");
+          if (message.role === "assistant") item.firstElementChild!.after(stamp);
+          else items.append(item);
+          if (message.role === "user") {
+            stamp.className = "asked";
+            items.append(stamp);
+            continue;
+          }
+        }
+        items.append(item);
+      }
       if (agent) agent.textContent = name;
       doc.title = page.title || "对话分享";
       title.textContent = page.title;
       count.textContent = page.count + " 条消息 · 只读快照";
-      feed.append(...items);
+      feed.append(items);
+      previousDay = day;
       finished = ++next === page.pages;
       note.textContent = finished ? "以上为分享时的全部对话" : "";
       more.textContent = "继续阅读";

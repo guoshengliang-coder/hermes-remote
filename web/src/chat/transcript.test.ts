@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatItem } from "./model";
-import { formatTimeSeparator, greetingForHour, showsTimeSeparator, transcriptAttachmentName, transcriptFileBaseName, transcriptMarkdown, transcriptMarkdownForAttachment, transcriptText } from "./transcript";
+import { formatTimeSeparator, greetingForHour, chatDay, transcriptAttachmentName, transcriptFileBaseName, transcriptMarkdown, transcriptMarkdownForAttachment, transcriptText } from "./transcript";
 
 const at = (y: number, m: number, d: number, h = 12, min = 0) => new Date(y, m - 1, d, h, min).getTime();
 const item = (role: ChatItem["role"], text: string, extra: Partial<ChatItem> = {}): ChatItem => ({
@@ -16,12 +16,12 @@ const item = (role: ChatItem["role"], text: string, extra: Partial<ChatItem> = {
   ...extra,
 });
 
-describe("time separators (ChatUiState.showsTimeSeparator)", () => {
-  it("first stamped turn, then only after a 20-minute gap", () => {
-    expect(showsTimeSeparator(null, null)).toBe(false);
-    expect(showsTimeSeparator(null, 1)).toBe(true);
-    expect(showsTimeSeparator(0, 19 * 60_000)).toBe(false);
-    expect(showsTimeSeparator(0, 20 * 60_000)).toBe(true);
+describe("time separators (ChatUiState.chatDay)", () => {
+  it("groups by local calendar day even within minutes across midnight", () => {
+    const now = at(2027,1,1,0,1);
+    expect(chatDay(now,"zh",now)).toBe("今天 · 1 月 1 日");
+    expect(chatDay(at(2026,12,31,23,59),"zh",now)).toBe("昨天 · 12 月 31 日");
+    expect(chatDay(at(2026,12,30,23,59),"en",now)).toBe("Dec 30 2026");
   });
 
   it("formats today / yesterday / this year / older", () => {

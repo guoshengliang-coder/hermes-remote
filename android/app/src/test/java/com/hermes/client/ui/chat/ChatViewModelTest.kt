@@ -1,5 +1,6 @@
 package com.hermes.client.ui.chat
 
+import com.hermes.client.ui.localization.AppLanguage
 import kotlinx.coroutines.async
 import app.cash.turbine.test
 import com.hermes.client.data.network.ConnectionState
@@ -1412,6 +1413,20 @@ class ChatViewModelTest {
         vm.open("bot-2")
         advanceUntilIdle()
         assertTrue(vm.botNoticeNeeded.value)
+    }
+
+    @Test fun linkTitleDistinguishesRealNamesFromIdenticalPlaceholders() = runUnsentComposerTest {
+        val vm = buildVm()
+        vm.open("s1", initialTitle = "会话", language = AppLanguage.ZH)
+        advanceUntilIdle()
+        assertEquals("会话", vm.transcriptLinkTitle("对话摘录"))
+        vm.setAppLanguage(AppLanguage.EN)
+        assertEquals("会话", vm.transcriptLinkTitle("Chat excerpt"))
+        vm.open("s2", initialTitle = "Untitled", language = AppLanguage.EN)
+        advanceUntilIdle()
+        assertEquals("Chat excerpt", vm.transcriptLinkTitle("Chat excerpt"))
+        vm.open("s2", initialTitle = "Chat", language = AppLanguage.EN)
+        assertEquals("Chat", vm.transcriptLinkTitle("Chat excerpt"))
     }
 
     @Test fun open_prefers_navigation_profile_and_title_for_existing_session() = runUnsentComposerTest {
