@@ -175,6 +175,10 @@ function glyph(doc: Document, paths: string[]): SVGSVGElement {
   return svg;
 }
 
+export function tableExpandIcon(doc: Document): SVGSVGElement {
+  return glyph(doc, ["M4 9V4h5", "M20 9V4h-5", "M4 15v5h5", "M20 15v5h-5"]);
+}
+
 function actionButton(doc: Document, action: string, label: string, icon: SVGSVGElement): HTMLButtonElement {
   const button = doc.createElement("button");
   button.type = "button";
@@ -243,7 +247,7 @@ export function decorateBlocks(root: DocumentFragment | Element, labels: BlockLa
     const card = blockCard(doc, "table", labels.table, labels.copyTable, scroller);
     const head = card.querySelector(".block-head")!;
     if (labels.saveTable) head.appendChild(actionButton(doc, "table-image", labels.saveTable, glyph(doc, ["M12 4v11", "M7 10.5l5 5 5-5", "M5 20h14"])));
-    if (labels.fullTable) head.appendChild(actionButton(doc, "table-full", labels.fullTable, glyph(doc, ["M4 9V4h5", "M20 9V4h-5", "M4 15v5h5", "M20 15v5h-5"])));
+    if (labels.fullTable) head.appendChild(actionButton(doc, "table-full", labels.fullTable, tableExpandIcon(doc)));
   }
 }
 

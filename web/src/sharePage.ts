@@ -1,7 +1,43 @@
-import { renderMarkdownFragment } from "./markdown/render";
+import { renderMarkdownFragment, tableExpandIcon } from "./markdown/render";
 
 interface Turn { timestampMs?:number; role:"user"|"assistant"; text:string; images:number[]; chartOffsets?:number[]; embedded?:number[]; localCharts?:string[] }
 interface Page { agent?:string; title:string; count:number; pages:number; messages:Turn[] }
+
+function wrapTables(doc: Document, item: HTMLElement, viewer: HTMLDialogElement) {
+  for (const table of item.querySelectorAll("table")) {
+    const card = doc.createElement("div");
+    card.className = "table-card";
+    const bar = doc.createElement("div");
+    bar.className = "table-bar";
+    bar.textContent = "表格";
+    const scroll = doc.createElement("div");
+    scroll.className = "table-scroll";
+    if (table.rows[0]?.cells.length === 2) table.className = "pair";
+    table.replaceWith(card);
+    scroll.append(table);
+    card.append(bar, scroll);
+    if (!viewer.showModal) continue;
+
+    const expand = doc.createElement("button");
+    expand.append(tableExpandIcon(doc));
+    expand.setAttribute("aria-label", "全屏查看表格");
+    expand.setAttribute("aria-haspopup", "dialog");
+    bar.append(expand);
+    expand.onclick = () => {
+      const controls = doc.createElement("div");
+      controls.className = "table-bar";
+      controls.textContent = "表格";
+      const close = doc.createElement("button");
+      close.textContent = "关闭";
+      close.onclick = () => viewer.close();
+      controls.append(close);
+      // Keep the original table in place so closing preserves both scroll positions.
+      viewer.replaceChildren(controls, scroll.cloneNode(true));
+      doc.body.append(viewer);
+      viewer.showModal();
+    };
+  }
+}
 
 export function sharePage(doc: Document, path: string, request: typeof fetch) {
   const token = /^\/s\/([a-f0-9]{64}\.[A-Za-z0-9_-]{32})$/.exec(path)?.[1];
@@ -14,6 +50,15 @@ export function sharePage(doc: Document, path: string, request: typeof fetch) {
   const more = doc.querySelector<HTMLButtonElement>("footer button")!;
   const dialog = doc.querySelector("dialog")!;
   dialog.onclick = () => dialog.close();
+  const viewer = doc.createElement("dialog");
+  viewer.className = "table-viewer";
+  viewer.setAttribute("aria-label", "全屏表格");
+  function discardTable() {
+    if (viewer.open) return;
+    viewer.remove();
+    viewer.replaceChildren();
+  }
+  viewer.onclose = discardTable;
   let next = 0, busy = false, finished = false, epoch = 0;
   let previousDay = "";
   function clear() {
@@ -21,6 +66,8 @@ export function sharePage(doc: Document, path: string, request: typeof fetch) {
     epoch++;
     doc.title = "对话分享";
     if (agent) agent.textContent = "Agent";
+    if (viewer.open) viewer.close();
+    discardTable();
     feed.replaceChildren();
     title.textContent = count.textContent = note.textContent = "";
     dialog.querySelector("img")?.removeAttribute("src");
@@ -134,6 +181,7 @@ export function sharePage(doc: Document, path: string, request: typeof fetch) {
       }
     }
     prose(m.text.length);
+    wrapTables(doc, item, viewer);
     return item;
   }
   async function load() {

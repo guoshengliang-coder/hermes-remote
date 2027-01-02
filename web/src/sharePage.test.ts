@@ -10,6 +10,19 @@ const row = {role:"assistant", text:"**test** <script>attack()</script> ![](http
 const page = (n:number) => Response.json({title:"<img onerror=attack()>",count:51,pages:2,messages:Array(n).fill(row)});
 
 describe("public transcript", () => {
+  it("keeps two-column and wide tables separate with sanitized text and explicit alignment", async () => {
+    setup();
+    const text = "|指标|数值|\n|---|---:|\n|**回收**|77%|\n\n|A|B|C|\n|---|:---:|---|\n|1|2|<script>bad()</script>|";
+    const messages = [{role:"assistant", text, images:[]}];
+    const reader = sharePage(document, path, async () => Response.json({count:1,pages:1,messages}));
+    await reader.load();
+    expect(document.querySelectorAll(".table-card .table-scroll table")).toHaveLength(2);
+    expect(document.querySelectorAll("table.pair")).toHaveLength(1);
+    expect(document.querySelector(".pair td strong")?.textContent).toBe("回收");
+    expect(document.querySelector(".pair td.md-align-right")?.textContent).toBe("77%");
+    expect(document.querySelector("td.md-align-center")?.textContent).toBe("2");
+    expect(document.querySelector("script")).toBeNull();
+  });
   it("renders sanitized pages in sequence, retries same offset, clears after revocation", async () => {
     setup();
     const fetcher = vi.fn().mockResolvedValueOnce(page(50)).mockResolvedValueOnce(new Response("",{status:503}))
