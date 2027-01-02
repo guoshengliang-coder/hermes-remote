@@ -20,6 +20,9 @@ try {
     chartOffsets:i===1?["**自然增长**占比最高。".length]:[],
     images:i===1?[picture.toString("base64")]:[],
   }));
+  messages[3].text = "## 一、示例活动报名情况\n\n|核心指标|数值|\n|---|---|\n|累计报名|123,456 人|\n|活动预算|12.34 万|\n|当前已用预算|5.67 万|\n|当前进度|46.0%|\n|预计 D30 总开支|11.05 万|\n|**预计 D30 完成率**|**89.5%**|\n|**预计 D30 预算差额**|**-1.29 万**|";
+  messages[5].text = "|日期|新增|增幅|回收|备注|\n|---|---:|:---:|---|---|\n"+
+    Array.from({length:20},(_,i)=>`|12/${i+10}|${120+i*3}|+${23-i}%|${78+i}|${i===19?"a".repeat(60):"自然增长"}|`).join("\n");
   messages[1].chartHtml = [`<style>body{font:20px system-ui;color:#202326;padding:12px}button{background:#004ac6;color:white;width:70%;padding:16px;border:0;border-radius:8px;font:inherit}</style><p>自然增长</p><button onclick="this.textContent='24%'">23%</button>
     <script>try { parent.document.body.innerHTML = 'unsafe' } catch {}
     fetch('/should-never-load').catch(()=>{})</script>`];
@@ -83,6 +86,44 @@ try {
       await page.locator("article img").first().click();
       assert(await page.locator("dialog").isVisible());
       await page.keyboard.press("Escape");
+      const pair = page.locator("article").nth(3).locator("table");
+      await pair.scrollIntoViewIfNeeded();
+      const dims = await pair.evaluate(t => {
+        const [a,b] = t.rows[0].cells;
+        return [t.offsetWidth,a.offsetWidth,b.offsetWidth,getComputedStyle(a).textAlign,getComputedStyle(t.rows[1].cells[0]).fontSize];
+      });
+      assert(Math.abs(dims[0]-dims[1]-dims[2])<=2, "table must fill its card: "+dims);
+      assert(Math.abs(dims[1]-dims[2])<=1);
+      assert.deepEqual(dims.slice(3),["left","17px"]);
+      await page.locator("article").nth(3).screenshot({path:join(process.argv[3],"pair-"+colorScheme+".png")});
+      const wide = page.locator("article").nth(5);
+      await wide.scrollIntoViewIfNeeded();
+      assert(await wide.locator(".table-scroll").evaluate(el => {
+        el.scrollLeft = 100;
+        return el.scrollLeft > 0 && document.documentElement.scrollWidth <= innerWidth;
+      }));
+      assert.equal(await wide.locator("th").nth(1).evaluate(el=>getComputedStyle(el).textAlign),"right");
+      const expand = wide.getByRole("button",{name:"全屏查看表格"});
+      const before = await page.evaluate(()=>scrollY);
+      await expand.click();
+      const modal = page.locator("dialog[open]");
+      assert.equal(await modal.locator("th").count(),5);
+      assert(await modal.evaluate(el=>el.clientWidth === innerWidth && el.clientHeight === innerHeight));
+      await page.screenshot({path:join(process.argv[3],"full-"+colorScheme+".png")});
+      assert(await modal.locator(".table-scroll").evaluate(el => {
+        el.scrollTop = 200;
+        el.scrollLeft = 120;
+        return el.scrollTop === 200 && el.scrollLeft === 120 &&
+          Math.abs(el.querySelector("th").getBoundingClientRect().top-el.getBoundingClientRect().top)<1;
+      }));
+      await modal.getByRole("button",{name:"关闭"}).click();
+      assert.equal(await modal.count(),0);
+      assert.equal(await page.evaluate(()=>scrollY),before);
+      assert.equal(await wide.locator(".table-scroll").evaluate(el=>el.scrollLeft),100);
+      await expand.click();
+      await page.keyboard.press("Escape");
+      await page.waitForSelector("dialog[open]",{state:"detached",timeout:3000});
+      assert(await expand.evaluate(el=>document.activeElement===el));
       for (const n of [100,103]) {
         await page.evaluate(()=>scrollTo(0,document.body.scrollHeight));
         await page.waitForFunction(n=>document.querySelectorAll("article").length>=n,n,{timeout:5000});
@@ -124,10 +165,12 @@ try {
           await page.waitForSelector("[data-interactive=failed] img",{timeout:12000});
           assert.equal(await page.locator("iframe").count(),0);
         }
+        await pair.scrollIntoViewIfNeeded();
+        await page.locator("article").nth(3).getByRole("button",{name:"全屏查看表格"}).click();
         await links.revoke("a",record.id);
         await assert.rejects(links.card(record.url.split("/").pop()));
         await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
-        assert.equal(await page.locator("article").count(),0);
+        assert.equal(await page.locator("article,dialog table").count(),0);
       }
       assert.deepEqual(failures,[]);
       await page.close();

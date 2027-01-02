@@ -49,6 +49,11 @@ Only eligible assistant charts are included, up to 32 documents, 1 MiB each, 4 M
 Android. If a source is filtered or the request would overflow, keep the static version.
 Excluding pictures removes both. Existing links with only JPEGs need a new share for interaction.
 
+The public reader and Android preview wrap sanitized Markdown tables in read-only cards.
+Two columns share the full width equally. Wide tables scroll within the card.
+On browsers supporting modal dialogs, expand a table and close it to resume reading.
+Smoke-test both themes, large text, explicit column alignment, and returning to the same row.
+
 The reader requests cN as inert text and sends it to a fixed, opaque sandbox using a one-time
 message channel. Keep the frame CSP separate from the reader CSP. No native bridge, origin
 access or remote libraries. Use self-contained HTML. A timeout retains the static image.
